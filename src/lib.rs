@@ -748,6 +748,10 @@ extern "C" fn notification_handler(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/native_logs.rs"]
+mod native_test_logs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -834,6 +838,7 @@ mod tests {
 
     #[test]
     fn unknown_module_does_not_leave_paths_for_the_next_engine() {
+        let _logs = crate::native_test_logs::NativeLogCapture::start();
         fn paths(engine: &Engine) -> (Vec<u8>, Vec<u8>) {
             fn read_path(get: unsafe extern "C" fn(*mut c_char, usize)) -> Vec<u8> {
                 let mut buf = [0 as c_char; 1024];
