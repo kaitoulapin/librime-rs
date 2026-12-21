@@ -417,3 +417,57 @@ fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::e
     ));
     Ok(())
 }
+
+#[test]
+fn headless_deployer_builds_workspace_and_deploys_frontend_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(shared.join("frontend_test.schema.yaml"), SCHEMA)?;
+    fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
+    fs::write(
+        shared.join("weasel.yaml"),
+        "config_version: '1.0'\nstyle:\n  font_point: 12\n",
+    )?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.deploy_workspace()?);
+    assert!(deployer.deploy_config_file("weasel.yaml", "config_version")?);
+    let config = user.join("build/weasel.yaml");
+    assert!(fs::read_to_string(&config)?.contains("font_point: 12"));
+    assert!(user.join("build/frontend_test.schema.yaml").is_file());
+
+    // A second command opens a fresh runtime and sees a newer source.
+    drop(deployer);
+    fs::write(
+        shared.join("weasel.yaml"),
+        "config_version: '1.1'\nstyle:\n  font_point: 18\n",
+    )?;
+    let file = fs::File::options()
+        .write(true)
+        .open(shared.join("weasel.yaml"))?;
+    file.set_times(
+        fs::FileTimes::new().set_modified(SystemTime::now() + std::time::Duration::from_secs(2)),
+    )?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.deploy_workspace()?);
+    assert!(deployer.deploy_config_file("weasel.yaml", "config_version")?);
+    assert!(fs::read_to_string(config)?.contains("font_point: 18"));
+    assert!(matches!(
+        deployer.deploy_config_file("bad\0.yaml", "config_version"),
+        Err(Error::CStringNul(_))
+    ));
+    Ok(())
+}

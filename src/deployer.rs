@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::MutexGuard;
@@ -60,6 +60,33 @@ impl Deployer {
     pub fn update_installation(&mut self) -> bool {
         // SAFETY: the headless runtime is live and run_task was validated.
         unsafe { rime_api_call!(self.api, run_task, c"installation_update".as_ptr()) != 0 }
+    }
+
+    /// Synchronously deploys the workspace and prepares the selected schemes.
+    ///
+    /// Returns librime's success status. The operation can update the user
+    /// directory and staging directory. The input service should not be using
+    /// the same workspace while deployment runs.
+    pub fn deploy_workspace(&mut self) -> Result<bool> {
+        let deploy = self.api.deploy.ok_or(Error::MissingApi("deploy"))?;
+        // SAFETY: the process-wide headless deployer is live and exclusive.
+        Ok(unsafe { deploy() } != 0)
+    }
+
+    /// Synchronously deploys a configuration file by its resource name.
+    ///
+    /// The version key, often "config_version", is passed to librime to check
+    /// whether the source configuration is newer. Returns the native status.
+    pub fn deploy_config_file(&mut self, file: &str, version_key: &str) -> Result<bool> {
+        let deploy = self
+            .api
+            .deploy_config_file
+            .ok_or(Error::MissingApi("deploy_config_file"))?;
+        let file = CString::new(file)?;
+        let key = CString::new(version_key)?;
+        // SAFETY: the process-wide headless deployer is live and both C
+        // strings remain valid for the synchronous call.
+        Ok(unsafe { deploy(file.as_ptr(), key.as_ptr()) } != 0)
     }
 
     /// Backs up a named user dictionary and returns the snapshot path.
