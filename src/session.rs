@@ -58,7 +58,8 @@ impl<'engine> Session<'engine> {
         self.session_id
     }
 
-    pub fn find_session(&self) -> bool {
+    /// Returns whether librime still recognizes this session.
+    pub fn is_valid(&self) -> bool {
         // SAFETY: the engine is live, and librime checks this opaque session ID.
         unsafe { rime_api_call!(self.engine.api(), find_session, self.session_id) != 0 }
     }

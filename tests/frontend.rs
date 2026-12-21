@@ -95,6 +95,7 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     assert_eq!(engine.full_deploy_and_wait(), DeployResult::Success);
     let schemas = engine.schemas()?;
     let session = engine.create_session()?;
+    assert!(session.is_valid());
     session.select_schema(&schemas[0].id)?;
     let second = engine.create_session()?;
     second.select_schema(&schemas[0].id)?;
