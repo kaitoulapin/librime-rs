@@ -1,4 +1,5 @@
 use std::ffi;
+use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -11,7 +12,9 @@ pub enum Error {
     MissingApi(&'static str),
     #[error("unknown Rime module: {0}")]
     UnknownModule(String),
-    #[error("the native librime levers API is unavailable or too small for dictionary enumeration")]
+    #[error(
+        "the native librime levers API is unavailable or lacks the required dictionary operation"
+    )]
     IncompatibleLeversApi,
     #[error(
         "listing Rime user dictionaries requires the dict module; include \"default\", \"dict\", or \"deployer\" in Traits::set_modules"
@@ -23,6 +26,14 @@ pub enum Error {
     InvalidUserDictionaryId(String),
     #[error("failed to back up Rime user dictionary {0:?}")]
     UserDictionaryBackupFailed(String),
+    #[error("a Rime user dictionary file path must be non-empty UTF-8: {0:?}")]
+    InvalidUserDictionaryPath(PathBuf),
+    #[error("failed to restore Rime user dictionary snapshot {0:?}")]
+    UserDictionaryRestoreFailed(PathBuf),
+    #[error("failed to export Rime user dictionary {name:?} to {path:?}")]
+    UserDictionaryExportFailed { name: String, path: PathBuf },
+    #[error("failed to import {path:?} into Rime user dictionary {name:?}")]
+    UserDictionaryImportFailed { name: String, path: PathBuf },
     #[error("librime did not return a usable user sync directory")]
     InvalidUserSyncDirectory,
     #[error("the Rime user sync directory is not valid UTF-8: {0}")]

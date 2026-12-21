@@ -1,5 +1,5 @@
 use std::ffi::CStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::MutexGuard;
 
@@ -70,17 +70,41 @@ impl Deployer {
     /// librime can update the source database's metadata before backing it up.
     /// This may replace an existing snapshot.
     pub fn backup_user_dictionary(&mut self, name: &str) -> Result<PathBuf> {
-        // A dictionary name is an identifier from user_dictionaries, not a
-        // path. Reject both platforms' separators and Windows drive/stream
-        // syntax before handing it to the native path builder.
-        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
-            return Err(Error::InvalidUserDictionaryId(name.to_owned()));
-        }
+        validate_dictionary_name(name)?;
         let path = self
             .user_sync_directory()?
             .join(format!("{name}.userdb.txt"));
         crate::levers::backup_user_dictionary(self.api, name)?;
         Ok(path)
+    }
+
+    /// Merges a trusted librime snapshot into the dictionary named in the file.
+    ///
+    /// This can create or modify a dictionary in the user directory. Close
+    /// other users of that directory first. Use a snapshot made by librime
+    /// from a source you trust, not an arbitrary downloaded file.
+    pub fn restore_user_dictionary(&mut self, snapshot: impl AsRef<Path>) -> Result<()> {
+        crate::levers::restore_user_dictionary(self.api, snapshot.as_ref())
+    }
+
+    /// Exports a dictionary to a UTF-8 text table and returns the entry count.
+    ///
+    /// The destination can be overwritten. Close the dictionary in other
+    /// processes first. A native result of zero is a successful empty export.
+    pub fn export_user_dictionary(&mut self, name: &str, file: impl AsRef<Path>) -> Result<usize> {
+        validate_dictionary_name(name)?;
+        crate::levers::export_user_dictionary(self.api, name, file.as_ref())
+    }
+
+    /// Imports a UTF-8 text table into a dictionary and returns the entry count.
+    ///
+    /// This uses librime's native merge rules and can create or modify a
+    /// dictionary. Close other users of the dictionary first. A zero native
+    /// count means no entries were imported; it does not prove the file
+    /// contained valid rows.
+    pub fn import_user_dictionary(&mut self, name: &str, file: impl AsRef<Path>) -> Result<usize> {
+        validate_dictionary_name(name)?;
+        crate::levers::import_user_dictionary(self.api, name, file.as_ref())
     }
 
     fn user_sync_directory(&self) -> Result<PathBuf> {
@@ -116,6 +140,14 @@ impl Deployer {
     pub fn user_dictionaries(&self) -> Result<Vec<String>> {
         crate::levers::user_dictionaries(self.api)
     }
+}
+
+fn validate_dictionary_name(name: &str) -> Result<()> {
+    // A dictionary name is an identifier, not a filesystem path.
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
+        return Err(Error::InvalidUserDictionaryId(name.to_owned()));
+    }
+    Ok(())
 }
 
 impl Drop for Deployer {

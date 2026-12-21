@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::mem::{offset_of, size_of};
+use std::path::Path;
 use std::ptr::addr_of;
 
 use librime_sys::{RimeApi, RimeLeversApi, RimeModule, RimeUserDictIterator};
@@ -105,6 +106,68 @@ pub(crate) fn backup_user_dictionary(rime: &RimeApi, name: &str) -> Result<()> {
     } else {
         Err(Error::UserDictionaryBackupFailed(name.to_owned()))
     }
+}
+
+fn native_file(path: &Path) -> Result<CString> {
+    let text = path
+        .to_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| Error::InvalidUserDictionaryPath(path.to_owned()))?;
+    Ok(CString::new(text)?)
+}
+
+pub(crate) fn restore_user_dictionary(rime: &RimeApi, path: &Path) -> Result<()> {
+    let file = native_file(path)?;
+    let api = levers_prefix(rime, offset_of!(RimeLeversApi, export_user_dict))?;
+    // SAFETY: the prefix contains restore_user_dict and the initialized
+    // headless runtime and NUL-terminated filename stay live during this call.
+    let restored = unsafe {
+        let restore = addr_of!((*api).restore_user_dict)
+            .read()
+            .ok_or(Error::MissingApi("levers.restore_user_dict"))?;
+        restore(file.as_ptr()) != 0
+    };
+    if restored {
+        Ok(())
+    } else {
+        Err(Error::UserDictionaryRestoreFailed(path.to_owned()))
+    }
+}
+
+pub(crate) fn export_user_dictionary(rime: &RimeApi, name: &str, path: &Path) -> Result<usize> {
+    let dict = CString::new(name)?;
+    let file = native_file(path)?;
+    let api = levers_prefix(rime, offset_of!(RimeLeversApi, import_user_dict))?;
+    // SAFETY: the prefix contains export_user_dict and both strings are
+    // NUL-terminated and owned for the whole synchronous call.
+    let count = unsafe {
+        let export = addr_of!((*api).export_user_dict)
+            .read()
+            .ok_or(Error::MissingApi("levers.export_user_dict"))?;
+        export(dict.as_ptr(), file.as_ptr())
+    };
+    usize::try_from(count).map_err(|_| Error::UserDictionaryExportFailed {
+        name: name.to_owned(),
+        path: path.to_owned(),
+    })
+}
+
+pub(crate) fn import_user_dictionary(rime: &RimeApi, name: &str, path: &Path) -> Result<usize> {
+    let dict = CString::new(name)?;
+    let file = native_file(path)?;
+    let api = levers_prefix(rime, offset_of!(RimeLeversApi, customize_item))?;
+    // SAFETY: the prefix contains import_user_dict and both strings are
+    // NUL-terminated and owned for the whole synchronous call.
+    let count = unsafe {
+        let import = addr_of!((*api).import_user_dict)
+            .read()
+            .ok_or(Error::MissingApi("levers.import_user_dict"))?;
+        import(dict.as_ptr(), file.as_ptr())
+    };
+    usize::try_from(count).map_err(|_| Error::UserDictionaryImportFailed {
+        name: name.to_owned(),
+        path: path.to_owned(),
+    })
 }
 
 fn levers_prefix(rime: &RimeApi, end: usize) -> Result<*const RimeLeversApi> {

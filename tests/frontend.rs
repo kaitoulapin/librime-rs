@@ -358,7 +358,7 @@ fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::e
     )?;
     let seed = root.0.join("seed.txt");
     fs::write(&seed, "甲\ta\t3\n乙\tb\t2\n")?;
-    let seed = std::ffi::CString::new(seed.to_str().unwrap())?;
+
     let mut traits = Traits::new();
     traits
         .set_shared_data_dir(shared.to_str().unwrap())?
@@ -366,23 +366,47 @@ fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::e
     let mut deployer = Deployer::new(traits)?;
     assert!(deployer.update_installation());
 
-    // SAFETY: the live Rust deployer owns the runtime and loaded levers.
-    // This fixture calls the existing native import slot with live strings;
-    // it does not initialize/finalize librime or bypass the lock.
-    unsafe {
-        let api = &*librime_sys::rime_get_api();
-        let module = &*api.find_module.unwrap()(c"levers".as_ptr());
-        let levers = &*module.get_api.unwrap()().cast::<librime_sys::RimeLeversApi>();
-        assert_eq!(
-            levers.import_user_dict.unwrap()(c"seed".as_ptr(), seed.as_ptr()),
-            2
-        );
-    }
+    assert_eq!(deployer.import_user_dictionary("seed", &seed)?, 2);
+    let exported = root.0.join("exported.tsv");
+    assert_eq!(deployer.export_user_dictionary("seed", &exported)?, 2);
 
     let snapshot = deployer.backup_user_dictionary("seed")?;
     assert_eq!(snapshot, sync.join("test-backup/seed.userdb.txt"));
-    let text = fs::read_to_string(snapshot)?;
+    let text = fs::read_to_string(&snapshot)?;
     assert!(text.contains("甲") && text.contains("乙"));
+    let restored = root.0.join("restored");
+    fs::create_dir(&restored)?;
+    drop(deployer);
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(restored.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.update_installation());
+    deployer.restore_user_dictionary(snapshot)?;
+    let output = root.0.join("restored.tsv");
+    assert_eq!(deployer.export_user_dictionary("seed", &output)?, 2);
+    // A restored database has its own installation ID and merge tick.
+    let restored_text = fs::read_to_string(output)?;
+    let original_text = fs::read_to_string(exported)?;
+    assert!(
+        restored_text
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .eq(original_text.lines().filter(|line| !line.starts_with('#')))
+    );
+    assert!(matches!(
+        deployer.restore_user_dictionary(root.0.join("missing.userdb.txt")),
+        Err(Error::UserDictionaryRestoreFailed(_))
+    ));
+    assert!(matches!(
+        deployer.export_user_dictionary("missing", root.0.join("missing.tsv")),
+        Err(Error::UserDictionaryExportFailed { .. })
+    ));
+    assert!(matches!(
+        deployer.import_user_dictionary("seed", ""),
+        Err(Error::InvalidUserDictionaryPath(_))
+    ));
     assert!(matches!(
         deployer.backup_user_dictionary("missing"),
         Err(Error::UserDictionaryBackupFailed(_))
