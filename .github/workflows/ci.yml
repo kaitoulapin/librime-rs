@@ -69,3 +69,61 @@ jobs:
         run: cargo +stable test --locked
       - name: Test all features
         run: cargo +stable test --locked --all-features
+
+  test-freebsd:
+    name: Test (freebsd-x64)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # FreeBSD is experimental and does not block the supported platforms.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test on FreeBSD
+        uses: vmactions/freebsd-vm@v1.6.1
+        with:
+          release: '15.2'
+          arch: x86_64
+          cpu: '4'
+          mem: '8192'
+          copyback: false
+          prepare: |
+            set -eu
+            mkdir -p /usr/local/etc/pkg/repos
+            cat > /usr/local/etc/pkg/repos/FreeBSD-latest.conf <<'EOF'
+            FreeBSD-latest: {
+              url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest",
+              mirror_type: "srv",
+              signature_type: "fingerprints",
+              fingerprints: "/usr/share/keys/pkg",
+              enabled: yes
+            }
+            EOF
+            pkg update -r FreeBSD-latest
+            pkg install -y -r FreeBSD-latest rust llvm git gmake cmake ninja pkgconf python3
+          run: |
+            set -eu
+            freebsd-version
+            test "$(uname -m)" = amd64
+            rustc -vV
+            cargo --version
+            clang --version
+
+            # Bindgen's automatic libclang download does not cover FreeBSD.
+            for lib in /usr/local/llvm*/lib/libclang.so; do
+              if [ -f "$lib" ]; then
+                export LIBCLANG_PATH="${lib%/*}"
+                break
+              fi
+            done
+            : "${LIBCLANG_PATH:?FreeBSD LLVM package did not provide libclang.so}"
+
+            # Exercise the same source fallback that a FreeBSD Cargo user gets.
+            export LIBRIME_SYS_MODE=source LIBRIME_SYS_XMAKE_TOOLCHAIN=clang
+            if [ "$(id -u)" -eq 0 ]; then
+              export XMAKE_ROOT=y
+            fi
+            cargo test --locked
+            cargo test --locked --all-features
