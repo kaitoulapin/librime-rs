@@ -339,3 +339,57 @@ fn headless_deployer_owns_the_runtime_and_lists_user_dictionaries()
     assert_eq!(engine.user_dictionaries()?, ["example"]);
     Ok(())
 }
+
+#[test]
+fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let user = root.0.join("user");
+    let shared = root.0.join("shared");
+    let sync = root.0.join("sync");
+    fs::create_dir(&user)?;
+    fs::create_dir(&shared)?;
+    fs::write(
+        user.join("installation.yaml"),
+        format!(
+            "installation_id: test-backup\nsync_dir: '{}'\n",
+            sync.display()
+        ),
+    )?;
+    let seed = root.0.join("seed.txt");
+    fs::write(&seed, "甲\ta\t3\n乙\tb\t2\n")?;
+    let seed = std::ffi::CString::new(seed.to_str().unwrap())?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.update_installation());
+
+    // SAFETY: the live Rust deployer owns the runtime and loaded levers.
+    // This fixture calls the existing native import slot with live strings;
+    // it does not initialize/finalize librime or bypass the lock.
+    unsafe {
+        let api = &*librime_sys::rime_get_api();
+        let module = &*api.find_module.unwrap()(c"levers".as_ptr());
+        let levers = &*module.get_api.unwrap()().cast::<librime_sys::RimeLeversApi>();
+        assert_eq!(
+            levers.import_user_dict.unwrap()(c"seed".as_ptr(), seed.as_ptr()),
+            2
+        );
+    }
+
+    let snapshot = deployer.backup_user_dictionary("seed")?;
+    assert_eq!(snapshot, sync.join("test-backup/seed.userdb.txt"));
+    let text = fs::read_to_string(snapshot)?;
+    assert!(text.contains("甲") && text.contains("乙"));
+    assert!(matches!(
+        deployer.backup_user_dictionary("missing"),
+        Err(Error::UserDictionaryBackupFailed(_))
+    ));
+    assert!(matches!(
+        deployer.backup_user_dictionary("../seed"),
+        Err(Error::InvalidUserDictionaryId(_))
+    ));
+    Ok(())
+}

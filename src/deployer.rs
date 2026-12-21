@@ -1,3 +1,5 @@
+use std::ffi::CStr;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::MutexGuard;
 
@@ -58,6 +60,53 @@ impl Deployer {
     pub fn update_installation(&mut self) -> bool {
         // SAFETY: the headless runtime is live and run_task was validated.
         unsafe { rime_api_call!(self.api, run_task, c"installation_update".as_ptr()) != 0 }
+    }
+
+    /// Backs up a named user dictionary and returns the snapshot path.
+    ///
+    /// Call [Self::update_installation] first to load the profile's configured
+    /// sync directory and installation ID. The dictionary must not be open in
+    /// another process. If its user ID differs from the current installation,
+    /// librime can update the source database's metadata before backing it up.
+    /// This may replace an existing snapshot.
+    pub fn backup_user_dictionary(&mut self, name: &str) -> Result<PathBuf> {
+        // A dictionary name is an identifier from user_dictionaries, not a
+        // path. Reject both platforms' separators and Windows drive/stream
+        // syntax before handing it to the native path builder.
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
+            return Err(Error::InvalidUserDictionaryId(name.to_owned()));
+        }
+        let path = self
+            .user_sync_directory()?
+            .join(format!("{name}.userdb.txt"));
+        crate::levers::backup_user_dictionary(self.api, name)?;
+        Ok(path)
+    }
+
+    fn user_sync_directory(&self) -> Result<PathBuf> {
+        let get_dir = self
+            .api
+            .get_user_data_sync_dir
+            .ok_or(Error::MissingApi("get_user_data_sync_dir"))?;
+        // The native strncpy-style getter can omit the NUL on truncation.
+        // Retry with a larger buffer and cap at the Windows extended path
+        // limit in UTF-8 bytes (plus terminator).
+        for size in [1024, 4096, 16_384, 131_072] {
+            let mut buf = vec![0; size];
+            // SAFETY: the deployer is live and the buffer is writable for
+            // exactly the size supplied to the native getter.
+            unsafe { get_dir(buf.as_mut_ptr().cast(), buf.len()) };
+            if let Ok(path) = CStr::from_bytes_until_nul(&buf) {
+                if path.is_empty() {
+                    break;
+                }
+                return Ok(path
+                    .to_str()
+                    .map_err(Error::InvalidUserSyncDirectoryUtf8)?
+                    .into());
+            }
+        }
+        Err(Error::InvalidUserSyncDirectory)
     }
 
     /// Lists user dictionary names without opening the dictionaries.

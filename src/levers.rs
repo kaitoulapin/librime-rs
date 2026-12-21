@@ -1,4 +1,4 @@
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::mem::{offset_of, size_of};
 use std::ptr::addr_of;
 
@@ -69,37 +69,8 @@ struct DictionaryApi {
 
 impl DictionaryApi {
     fn load(rime: &RimeApi) -> Result<Self> {
-        // SAFETY: the owner validated find_module and keeps librime initialized.
-        let module = unsafe { rime_api_call!(rime, find_module, c"levers".as_ptr()) };
-        if module.is_null()
-            || !covers(
-                // SAFETY: the non-null module starts with its version field.
-                unsafe { addr_of!((*module).data_size).read() },
-                size_of::<RimeModule>(),
-            )
-        {
-            return Err(Error::IncompatibleLeversApi);
-        }
-        // SAFETY: the versioned module covers get_api. The "levers" module
-        // returns a RimeLeversApi using the same int-Bool ABI as rime_get_api.
-        let api = unsafe {
-            let get_api = addr_of!((*module).get_api)
-                .read()
-                .ok_or(Error::MissingApi("levers.get_api"))?;
-            get_api().cast::<RimeLeversApi>()
-        };
-
-        // Validate the prefix through next_user_dict, not the whole table:
-        // later optional slots are irrelevant to dictionary enumeration.
-        if api.is_null()
-            || !covers(
-                // SAFETY: a non-null levers API starts with its version field.
-                unsafe { addr_of!((*api).data_size).read() },
-                offset_of!(RimeLeversApi, backup_user_dict),
-            )
-        {
-            return Err(Error::IncompatibleLeversApi);
-        }
+        // Validate only the prefix used by enumeration.
+        let api = levers_prefix(rime, offset_of!(RimeLeversApi, backup_user_dict))?;
         // SAFETY: the checked prefix covers all three slots. Do not create a
         // Rust reference to the whole table, which may be shorter than our type.
         unsafe {
@@ -116,6 +87,57 @@ impl DictionaryApi {
             })
         }
     }
+}
+
+pub(crate) fn backup_user_dictionary(rime: &RimeApi, name: &str) -> Result<()> {
+    let api = levers_prefix(rime, offset_of!(RimeLeversApi, restore_user_dict))?;
+    let name_c = CString::new(name)?;
+    // SAFETY: the checked prefix contains backup_user_dict. The deployer
+    // remains initialized and name_c lasts through the native call.
+    let backed_up = unsafe {
+        let backup = addr_of!((*api).backup_user_dict)
+            .read()
+            .ok_or(Error::MissingApi("levers.backup_user_dict"))?;
+        backup(name_c.as_ptr()) != 0
+    };
+    if backed_up {
+        Ok(())
+    } else {
+        Err(Error::UserDictionaryBackupFailed(name.to_owned()))
+    }
+}
+
+fn levers_prefix(rime: &RimeApi, end: usize) -> Result<*const RimeLeversApi> {
+    // SAFETY: the owner validated find_module and keeps librime initialized.
+    let module = unsafe { rime_api_call!(rime, find_module, c"levers".as_ptr()) };
+    if module.is_null()
+        || !covers(
+            // SAFETY: the non-null module starts with its version field.
+            unsafe { addr_of!((*module).data_size).read() },
+            size_of::<RimeModule>(),
+        )
+    {
+        return Err(Error::IncompatibleLeversApi);
+    }
+    // SAFETY: the versioned module covers get_api. The "levers" module
+    // returns a RimeLeversApi using the same int-Bool ABI as rime_get_api.
+    let api = unsafe {
+        let get_api = addr_of!((*module).get_api)
+            .read()
+            .ok_or(Error::MissingApi("levers.get_api"))?;
+        get_api().cast::<RimeLeversApi>()
+    };
+
+    if api.is_null()
+        || !covers(
+            // SAFETY: a non-null levers API starts with its version field.
+            unsafe { addr_of!((*api).data_size).read() },
+            end,
+        )
+    {
+        return Err(Error::IncompatibleLeversApi);
+    }
+    Ok(api.cast_const())
 }
 
 fn covers(data_size: c_int, end: usize) -> bool {

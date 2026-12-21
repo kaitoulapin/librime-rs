@@ -19,6 +19,14 @@ pub enum Error {
     MissingDictionaryModule,
     #[error("librime returned a user dictionary name that is not valid UTF-8: {0}")]
     InvalidUserDictionaryName(#[source] std::str::Utf8Error),
+    #[error("invalid Rime user dictionary name: {0:?}")]
+    InvalidUserDictionaryId(String),
+    #[error("failed to back up Rime user dictionary {0:?}")]
+    UserDictionaryBackupFailed(String),
+    #[error("librime did not return a usable user sync directory")]
+    InvalidUserSyncDirectory,
+    #[error("the Rime user sync directory is not valid UTF-8: {0}")]
+    InvalidUserSyncDirectoryUtf8(#[source] std::str::Utf8Error),
     #[error("failed to process a Rime key event")]
     ProcessKey,
     #[error("failed to close the Rime session")]
