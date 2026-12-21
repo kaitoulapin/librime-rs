@@ -132,7 +132,7 @@ impl Traits {
     /// Replaces the native default module list. Omit this call to use the defaults.
     /// An empty list loads no startup modules; include `"default"` to load the
     /// core modules when specifying a custom list. Unknown names are rejected by
-    /// [Engine::new].
+    /// [Engine::new]. Names with an interior NUL byte are rejected here.
     pub fn set_modules(&mut self, modules: &[&str]) -> Result<&mut Self> {
         let names = modules
             .iter()
@@ -247,6 +247,8 @@ impl Engine {
 
     /// Drains queued notifications. Process these after the native call returns.
     /// The queue keeps the latest 256 events and reports any discarded events.
+    /// Events own their text and carry an optional session ID; the native
+    /// handler only queues them and never runs application callbacks.
     pub fn take_notifications(&self) -> Notifications {
         self.notifications.take_pending()
     }

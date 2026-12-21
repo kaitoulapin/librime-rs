@@ -1,4 +1,44 @@
 //! Safe Rust wrappers for librime's engine, sessions, and input method data.
+//!
+//! Create one [`Engine`] per process. Its sessions and native snapshots cannot
+//! outlive it; they release their handles when dropped. Do not use the raw
+//! sys bindings to initialize or finalize librime alongside this engine.
+//!
+//! # Read the current candidate page
+//!
+//! This example assumes the supplied data already contains a deployed
+//! `luna_pinyin` schema. For a demo that also deploys the supplied schemas,
+//! see the repository's command-line example.
+//!
+//! ```no_run
+//! use rime_api::{Engine, Traits};
+//!
+//! # fn main() -> rime_api::errors::Result<()> {
+//! let mut traits = Traits::new();
+//! traits.set_shared_data_dir("rime-data")?;
+//! traits.set_user_data_dir("rime-user")?;
+//! let engine = Engine::new(traits)?;
+//! let session = engine.create_session()?;
+//! session.select_schema("luna_pinyin")?;
+//! session.simulate_key_sequence("ni")?;
+//!
+//! if let Some(context) = session.context() {
+//!     for candidate in context.menu().candidates {
+//!         println!("{}", candidate.text);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Use [`Context::menu`] for the displayed page. [`Session::candidates`] reads
+//! an owned range by full-list index, for example when prefetching more rows.
+//! [`Session::input_state`] returns the raw input and its byte caret, not the
+//! rendered preedit from [`Context::composition`].
+//!
+//! The optional `serde` feature enables serialization of value types; it does
+//! not change engine behavior or provide deserialization of live sessions.
+//!
 
 mod candidates;
 mod engine;

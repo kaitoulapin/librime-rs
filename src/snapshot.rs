@@ -64,6 +64,9 @@ pub struct Context<'engine> {
 }
 
 impl Context<'_> {
+    /// Returns the rendered preedit and its byte offsets, not the raw input.
+    /// If the native preedit is absent or invalid UTF-8, no preedit text is
+    /// exposed so the offsets are never applied to lossy replacement text.
     pub fn composition(&self) -> Composition<'_> {
         let composition = self.inner.composition;
         Composition {
@@ -77,6 +80,9 @@ impl Context<'_> {
         }
     }
 
+    /// Returns the displayed page. Its highlight and candidate indices are
+    /// zero-based within that page. The strings borrow this snapshot when the
+    /// native text is UTF-8, or use owned replacement text otherwise.
     pub fn menu(&self) -> Menu<'_> {
         let menu = self.inner.menu;
 
