@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: windows-latest
+    env:
+      LIBRIME_SYS_MODE: prebuilt
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust lint tools
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Check all targets and features with Clippy
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll'))) {
+            throw "The runner's LLVM installation is missing libclang.dll"
+          }
+          cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+
+  test:
+    name: Test (${{ matrix.name }})
+    needs: lint
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-latest
+            sdk_mode: prebuilt
+          - name: macos-aarch64
+            runner: macos-26
+            sdk_mode: prebuilt
+          - name: linux-x64
+            runner: ubuntu-24.04
+            # The pinned release has no Linux SDK.
+            sdk_mode: source
+    env:
+      LIBRIME_SYS_MODE: ${{ matrix.sdk_mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Configure libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $libclangPath = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $libclangPath 'libclang.dll'))) {
+            throw "The runner's LLVM installation is missing libclang.dll"
+          }
+          "LIBCLANG_PATH=$libclangPath" >> $env:GITHUB_ENV
+      - name: Test default features
+        run: cargo +stable test --locked
+      - name: Test all features
+        run: cargo +stable test --locked --all-features
