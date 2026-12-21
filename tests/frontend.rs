@@ -205,3 +205,35 @@ fn raw_input_and_byte_caret_round_trip() -> Result<(), Box<dyn std::error::Error
     assert_eq!(snapshot.caret_byte_offset, text.len());
     Ok(())
 }
+
+#[test]
+fn candidate_ranges_are_independent_of_menu_and_session() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
+    let session = engine.create_session()?;
+    session.select_schema("frontend_test")?;
+    assert!(session.candidates(0, 3)?.is_empty());
+
+    session.simulate_key_sequence("a")?;
+    let all = session.candidates(0, 20)?;
+    assert_eq!(all.len(), 8);
+    let tail = session.candidates(6, 3)?;
+    assert_eq!(tail, all[6..8]);
+    assert!(session.candidates(8, 1)?.is_empty());
+    assert!(session.candidates(usize::MAX, 0)?.is_empty());
+    assert!(matches!(
+        session.candidates(i32::MAX as usize, 2),
+        Err(Error::InvalidCandidateRange { .. })
+    ));
+    assert_eq!(session.context().unwrap().menu().page_no, 0);
+    assert!(session.take_commit().is_none());
+
+    session.clear_composition();
+    assert!(session.candidates(0, 3)?.is_empty());
+    session.close()?;
+    drop(engine);
+    assert_eq!(tail, all[6..8]);
+    assert!(!tail[0].text.is_empty());
+    Ok(())
+}

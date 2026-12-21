@@ -55,6 +55,9 @@ fn validate_api(api: &RimeApi) -> Result<()> {
         set_input,
         get_caret_pos,
         set_caret_pos,
+        candidate_list_from_index,
+        candidate_list_next,
+        candidate_list_end,
     );
     Ok(())
 }

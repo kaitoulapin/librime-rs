@@ -31,6 +31,10 @@ pub enum Error {
     InvalidInputUtf8(#[source] std::str::Utf8Error),
     #[error("byte offset {offset} is not a UTF-8 boundary in the {len}-byte raw input")]
     InvalidCaretOffset { offset: usize, len: usize },
+    #[error("candidate range with start {start} and limit {limit} exceeds the native index range")]
+    InvalidCandidateRange { start: usize, limit: usize },
+    #[error("librime returned a candidate without text")]
+    MissingCandidateText,
     #[error("text passed to librime contains a NUL byte: {0}")]
     CStringNul(#[from] ffi::NulError),
     #[error("failed to start Rime maintenance")]
