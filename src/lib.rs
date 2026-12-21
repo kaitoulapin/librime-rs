@@ -19,19 +19,19 @@ pub mod errors;
 static ENGINE: Mutex<()> = Mutex::new(());
 
 macro_rules! rime_api_call {
-    ($f:ident $(, $arg:expr_2021)* $(,)?) => {
+    ($f:ident $(, $arg:expr)* $(,)?) => {
         (*rime_get_api()).$f.expect(concat!("missing librime API: ", stringify!($f)))($($arg),*)
     };
 }
 
 macro_rules! new_c_string {
-    ($x:expr_2021) => {
+    ($x:expr) => {
         std::ffi::CString::new($x).expect("CString creation failed")
     };
 }
 
 macro_rules! mutex_lock {
-    ($e:expr_2021) => {
+    ($e:expr) => {
         $e.lock().unwrap_or_else(|error| error.into_inner())
     };
 }
@@ -598,6 +598,28 @@ extern "C" fn notification_handler(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn macros_accept_inline_const_expressions() {
+        assert_eq!(new_c_string!(const { "rime" }).as_bytes(), b"rime");
+        assert_eq!(*mutex_lock!(const { Mutex::new(7) }), 7);
+    }
+
+    #[test]
+    fn mutex_lock_recovers_poisoned_value() {
+        let lock = Mutex::new(7);
+        let _ = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut value = mutex_lock!(lock);
+                    *value += 1;
+                    panic!("poison the mutex for this test");
+                })
+                .join()
+        });
+        assert!(lock.is_poisoned());
+        assert_eq!(*mutex_lock!(lock), 8);
+    }
 
     #[test]
     fn notification_releases_lock_before_user_code() {
