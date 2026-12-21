@@ -471,3 +471,36 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
     ));
     Ok(())
 }
+
+#[test]
+fn headless_deployer_waits_until_user_data_snapshot_exists()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(
+        user.join("installation.yaml"),
+        "installation_id: api-sync-test\nbackup_config_files: false\n",
+    )?;
+    let input = root.0.join("input.tsv");
+    fs::write(&input, "local\ta\t2\n")?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.update_installation());
+    assert_eq!(deployer.import_user_dictionary("seed", &input)?, 1);
+    let snapshot = user.join("sync/api-sync-test/seed.userdb.txt");
+    assert!(!snapshot.exists());
+    assert!(deployer.sync_user_data()?);
+    assert!(
+        fs::read_to_string(snapshot)?
+            .lines()
+            .any(|line| line.contains("local"))
+    );
+    Ok(())
+}

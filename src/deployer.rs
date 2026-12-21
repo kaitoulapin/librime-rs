@@ -89,6 +89,32 @@ impl Deployer {
         Ok(unsafe { deploy(file.as_ptr(), key.as_ptr()) } != 0)
     }
 
+    /// Starts native user-data synchronization and waits for its maintenance worker.
+    ///
+    /// The worker can merge dictionaries from the configured sync directory,
+    /// write snapshots, and back up configuration files. Close other users of
+    /// this profile before calling. Even after waiting, `true` only confirms
+    /// that librime accepted the operation; the native join has no task result.
+    pub fn sync_user_data(&mut self) -> Result<bool> {
+        let sync = self
+            .api
+            .sync_user_data
+            .ok_or(Error::MissingApi("sync_user_data"))?;
+        let join = self
+            .api
+            .join_maintenance_thread
+            .ok_or(Error::MissingApi("join_maintenance_thread"))?;
+        // SAFETY: this exclusive headless runtime is live; both functions were
+        // checked before starting work, and the worker is joined before return.
+        unsafe {
+            if sync() == 0 {
+                return Ok(false);
+            }
+            join();
+        }
+        Ok(true)
+    }
+
     /// Backs up a named user dictionary and returns the snapshot path.
     ///
     /// Call [Self::update_installation] first to load the profile's configured
