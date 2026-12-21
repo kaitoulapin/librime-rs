@@ -9,7 +9,7 @@ mod snapshot;
 
 pub use engine::{Engine, Schema, Traits};
 pub use notification::{DeployResult, Notification, Notifications};
-pub use session::{KeyEvent, KeyStatus, PageDirection, Session};
+pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session};
 pub use snapshot::{Candidate, Commit, Composition, Context, Menu, Status};
 
 #[cfg(test)]

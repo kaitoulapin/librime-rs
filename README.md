@@ -45,6 +45,10 @@ and per-session `option()`, `set_option()`, `clear_composition()`,
 `highlight_candidate_on_current_page()`. Candidate indices are zero-based
 within the displayed page. Highlighting does not commit a candidate.
 
+Use `Session::input_state()` to read an owned raw-input snapshot, distinct
+from the rendered preedit. `set_input()` moves the caret to the end;
+`set_caret_byte_offset()` accepts UTF-8 byte boundaries in the current input.
+
 On Windows, a fresh build stages the SDK DLLs next to the example executable.
 If distributing the executable separately, include its matching runtime DLLs.
 

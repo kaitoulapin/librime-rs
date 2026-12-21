@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::c_int;
 
 use librime_sys::{RimeKeyCode, RimeModifier, RimeSessionId};
@@ -34,6 +34,27 @@ impl Engine {
 pub enum PageDirection {
     Previous,
     Next,
+}
+
+/// An owned snapshot of a session's raw input, independent of the session.
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct InputState {
+    /// Raw input text, before rendering the preedit.
+    pub text: String,
+    /// Zero-based UTF-8 byte offset within the raw input.
+    pub caret_byte_offset: usize,
+}
+
+fn validate_caret_offset(text: &str, offset: usize) -> Result<()> {
+    if text.is_char_boundary(offset) {
+        Ok(())
+    } else {
+        Err(Error::InvalidCaretOffset {
+            offset,
+            len: text.len(),
+        })
+    }
 }
 
 pub struct Session<'engine> {
@@ -145,6 +166,75 @@ impl<'engine> Session<'engine> {
             );
         }
         Ok(())
+    }
+
+    /// Copies the raw input and its UTF-8 byte caret position.
+    ///
+    /// The snapshot remains valid after the session changes or closes. This is
+    /// the input buffer, not the rendered preedit text from the context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the session cannot supply input, the native text is
+    /// not UTF-8, or the native caret is not on a valid byte boundary.
+    pub fn input_state(&self) -> Result<InputState> {
+        let text = self.copy_raw_input()?;
+        // SAFETY: the engine remains live, and librime checks the session ID.
+        let caret_byte_offset =
+            unsafe { rime_api_call!(self.engine.api(), get_caret_pos, self.session_id) };
+        validate_caret_offset(&text, caret_byte_offset)?;
+        Ok(InputState {
+            text,
+            caret_byte_offset,
+        })
+    }
+
+    /// Replaces the raw input and moves the caret to the end of the buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for interior NUL bytes or if librime cannot set the input.
+    pub fn set_input(&self, text: &str) -> Result<()> {
+        let text = CString::new(text)?;
+        // SAFETY: the engine remains live. Librime copies the C string during
+        // the call, while the CString is still owned here.
+        if unsafe { rime_api_call!(self.engine.api(), set_input, self.session_id, text.as_ptr()) }
+            == 0
+        {
+            return Err(Error::SetInput);
+        }
+        Ok(())
+    }
+
+    /// Moves the caret to a UTF-8 byte boundary in the current raw input.
+    ///
+    /// # Errors
+    ///
+    /// Rejects out-of-range offsets, offsets inside a UTF-8 code point, and
+    /// invalid native input without modifying the caret.
+    pub fn set_caret_byte_offset(&self, offset: usize) -> Result<()> {
+        let text = self.copy_raw_input()?;
+        validate_caret_offset(&text, offset)?;
+        // SAFETY: the engine remains live, and the offset was checked against
+        // this session's current input. No native call intervenes after the read.
+        unsafe { rime_api_call!(self.engine.api(), set_caret_pos, self.session_id, offset) };
+        Ok(())
+    }
+
+    fn copy_raw_input(&self) -> Result<String> {
+        // SAFETY: librime checks the session ID and returns either null or a
+        // NUL-terminated pointer to the session's live input buffer. Decode and
+        // copy it before any other native call; no borrowed reference escapes.
+        unsafe {
+            let ptr = rime_api_call!(self.engine.api(), get_input, self.session_id);
+            if ptr.is_null() {
+                return Err(Error::GetInput);
+            }
+            CStr::from_ptr(ptr)
+                .to_str()
+                .map(str::to_owned)
+                .map_err(Error::InvalidInputUtf8)
+        }
     }
 
     /// Discards the pending composition without committing it.

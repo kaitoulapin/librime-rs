@@ -51,6 +51,10 @@ fn validate_api(api: &RimeApi) -> Result<()> {
         clear_composition,
         change_page,
         highlight_candidate_on_current_page,
+        get_input,
+        set_input,
+        get_caret_pos,
+        set_caret_pos,
     );
     Ok(())
 }

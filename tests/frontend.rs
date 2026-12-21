@@ -6,7 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rime_api::{DeployResult, Engine, PageDirection, Schema, Traits, errors::Error};
+use rime_api::{DeployResult, Engine, InputState, PageDirection, Schema, Traits, errors::Error};
 
 const DEFAULT_CONFIG: &str = r#"config_version: "1.0"
 schema_list:
@@ -73,10 +73,7 @@ impl Drop for TempRoot {
     }
 }
 
-#[test]
-fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn std::error::Error>>
-{
-    let _logs = native_logs::NativeLogCapture::start();
+fn deployed_fixture() -> Result<(TempRoot, Engine), Box<dyn std::error::Error>> {
     let root = TempRoot::create()?;
     let shared = root.0.join("shared");
     let user = root.0.join("user");
@@ -93,6 +90,14 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
         .set_modules(&["default"])?;
     let mut engine = Engine::new(traits)?;
     assert_eq!(engine.full_deploy_and_wait(), DeployResult::Success);
+    Ok((root, engine))
+}
+
+#[test]
+fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
     let schemas = engine.schemas()?;
     let session = engine.create_session()?;
     assert!(session.is_valid());
@@ -151,5 +156,52 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
             name: "Frontend Test".into()
         }]
     );
+    Ok(())
+}
+
+#[test]
+fn raw_input_and_byte_caret_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
+    let session = engine.create_session()?;
+    session.select_schema("frontend_test")?;
+    assert_eq!(
+        session.input_state()?,
+        InputState {
+            text: String::new(),
+            caret_byte_offset: 0
+        }
+    );
+
+    let text = "a\u{00e9}b";
+    session.set_input(text)?;
+    let snapshot = session.input_state()?;
+    assert_eq!(snapshot.text, text);
+    assert_eq!(snapshot.caret_byte_offset, text.len());
+
+    session.set_caret_byte_offset(3)?;
+    assert_eq!(session.input_state()?.caret_byte_offset, 3);
+    for offset in [2, text.len() + 1, usize::MAX] {
+        assert!(matches!(
+            session.set_caret_byte_offset(offset),
+            Err(Error::InvalidCaretOffset { offset: rejected, len }) if rejected == offset && len == text.len()
+        ));
+    }
+    assert_eq!(session.input_state()?.caret_byte_offset, 3);
+    assert!(matches!(
+        session.set_input("a\0b"),
+        Err(Error::CStringNul(_))
+    ));
+    assert_eq!(session.input_state()?.text, text);
+
+    session.set_caret_byte_offset(0)?;
+    assert_eq!(session.input_state()?.caret_byte_offset, 0);
+    session.set_input("ab")?;
+    assert_eq!(session.input_state()?.caret_byte_offset, 2);
+
+    session.close()?;
+    drop(engine);
+    assert_eq!(snapshot.text, text);
+    assert_eq!(snapshot.caret_byte_offset, text.len());
     Ok(())
 }
