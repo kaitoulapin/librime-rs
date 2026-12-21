@@ -41,6 +41,7 @@
 //!
 
 mod candidates;
+mod deployer;
 mod engine;
 pub mod errors;
 mod ffi;
@@ -50,6 +51,7 @@ mod session;
 mod snapshot;
 
 pub use candidates::OwnedCandidate;
+pub use deployer::Deployer;
 pub use engine::{Engine, Schema, Traits};
 pub use notification::{DeployResult, Notification, Notifications};
 pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session};

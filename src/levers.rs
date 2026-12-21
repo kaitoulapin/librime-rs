@@ -2,7 +2,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::mem::{offset_of, size_of};
 use std::ptr::addr_of;
 
-use librime_sys::{RimeLeversApi, RimeModule, RimeUserDictIterator};
+use librime_sys::{RimeApi, RimeLeversApi, RimeModule, RimeUserDictIterator};
 
 use crate::Engine;
 use crate::errors::{Error, Result};
@@ -30,30 +30,34 @@ impl Engine {
             return Err(Error::MissingDictionaryModule);
         }
 
-        let api = DictionaryApi::load(self)?;
-        let mut raw = RimeUserDictIterator::default();
-        // SAFETY: the initialized engine lives throughout this call; the
-        // checked levers slot receives a fresh writable iterator.
-        if unsafe { (api.init)(&raw mut raw) } == 0 {
-            return Ok(Vec::new());
-        }
+        user_dictionaries(self.api())
+    }
+}
 
-        let mut iterator = UserDictionaries { api, raw };
-        let mut names = Vec::new();
-        loop {
-            // SAFETY: initialization succeeded and the guard owns the live
-            // iterator. librime's result is valid until it is advanced or freed.
-            let name = unsafe { (iterator.api.next)(&raw mut iterator.raw) };
-            if name.is_null() {
-                return Ok(names);
-            }
-            // SAFETY: a non-null returned name points to a NUL-terminated
-            // string in the live native iterator. Copy it before advancing.
-            let name = unsafe { CStr::from_ptr(name) }
-                .to_str()
-                .map_err(Error::InvalidUserDictionaryName)?;
-            names.push(name.to_owned());
+pub(crate) fn user_dictionaries(rime: &RimeApi) -> Result<Vec<String>> {
+    let api = DictionaryApi::load(rime)?;
+    let mut raw = RimeUserDictIterator::default();
+    // SAFETY: the initialized engine lives throughout this call; the
+    // checked levers slot receives a fresh writable iterator.
+    if unsafe { (api.init)(&raw mut raw) } == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut iterator = UserDictionaries { api, raw };
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: initialization succeeded and the guard owns the live
+        // iterator. librime's result is valid until it is advanced or freed.
+        let name = unsafe { (iterator.api.next)(&raw mut iterator.raw) };
+        if name.is_null() {
+            return Ok(names);
         }
+        // SAFETY: a non-null returned name points to a NUL-terminated
+        // string in the live native iterator. Copy it before advancing.
+        let name = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(Error::InvalidUserDictionaryName)?;
+        names.push(name.to_owned());
     }
 }
 
@@ -64,9 +68,9 @@ struct DictionaryApi {
 }
 
 impl DictionaryApi {
-    fn load(engine: &Engine) -> Result<Self> {
-        // SAFETY: the engine validated find_module and remains initialized.
-        let module = unsafe { rime_api_call!(engine.api(), find_module, c"levers".as_ptr()) };
+    fn load(rime: &RimeApi) -> Result<Self> {
+        // SAFETY: the owner validated find_module and keeps librime initialized.
+        let module = unsafe { rime_api_call!(rime, find_module, c"levers".as_ptr()) };
         if module.is_null()
             || !covers(
                 // SAFETY: the non-null module starts with its version field.

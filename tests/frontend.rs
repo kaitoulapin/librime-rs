@@ -6,7 +6,9 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rime_api::{DeployResult, Engine, InputState, PageDirection, Schema, Traits, errors::Error};
+use rime_api::{
+    DeployResult, Deployer, Engine, InputState, PageDirection, Schema, Traits, errors::Error,
+};
 
 const DEFAULT_CONFIG: &str = r#"config_version: "1.0"
 schema_list:
@@ -310,5 +312,30 @@ fn candidate_can_be_selected_from_outside_the_visible_page()
         session.take_commit().expect("committed selection").text(),
         candidates[0].text
     );
+    Ok(())
+}
+
+#[test]
+fn headless_deployer_owns_the_runtime_and_lists_user_dictionaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let dir = root.0.to_str().expect("UTF-8 test path");
+    let mut traits = Traits::new();
+    traits.set_shared_data_dir(dir)?.set_user_data_dir(dir)?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(matches!(
+        Engine::new(Traits::new()),
+        Err(Error::EngineAlreadyRunning)
+    ));
+    assert!(deployer.user_dictionaries()?.is_empty());
+    fs::create_dir(root.0.join("example.userdb"))?;
+    assert!(deployer.update_installation());
+    assert_eq!(deployer.user_dictionaries()?, ["example"]);
+    drop(deployer);
+    let mut traits = Traits::new();
+    traits.set_shared_data_dir(dir)?.set_user_data_dir(dir)?;
+    let engine = Engine::new(traits)?;
+    assert_eq!(engine.user_dictionaries()?, ["example"]);
     Ok(())
 }

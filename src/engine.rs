@@ -14,6 +14,29 @@ use crate::notification::{DeployResult, NotificationState, Notifications};
 
 static ENGINE: Mutex<()> = Mutex::new(());
 
+pub(crate) fn lock_runtime() -> Result<MutexGuard<'static, ()>> {
+    match ENGINE.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::WouldBlock) => Err(Error::EngineAlreadyRunning),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+    }
+}
+
+pub(crate) fn load_api(_exclusive: &MutexGuard<'static, ()>) -> Result<&'static RimeApi> {
+    // SAFETY: the linked SDK supplies the API table. Read only the version
+    // field until the allocation is known to cover the whole Rust table.
+    unsafe {
+        let api = rime_get_api();
+        if api.is_null()
+            || std::ptr::addr_of!((*api).data_size).read()
+                < (std::mem::size_of::<RimeApi>() - std::mem::size_of::<c_int>()) as c_int
+        {
+            return Err(Error::IncompatibleApi);
+        }
+        Ok(&*api)
+    }
+}
+
 fn validate_api(api: &RimeApi) -> Result<()> {
     macro_rules! require {
         ($($field:ident),+ $(,)?) => {
@@ -64,7 +87,7 @@ fn validate_api(api: &RimeApi) -> Result<()> {
 }
 
 pub struct Traits {
-    inner: librime_sys::RimeTraits,
+    pub(crate) inner: librime_sys::RimeTraits,
     resources: Vec<(&'static str, CString)>,
     modules: Vec<CString>,
     module_ptrs: Vec<*const c_char>,
@@ -175,26 +198,13 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(mut traits: Traits) -> Result<Self> {
-        let exclusive = match ENGINE.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Err(Error::EngineAlreadyRunning),
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-        };
+        let exclusive = lock_runtime()?;
+        let api = load_api(&exclusive)?;
+        validate_api(api)?;
         let notifications = Arc::new(NotificationState::default());
-        // SAFETY: the exclusive guard serializes engine access. The linked SDK
-        // supplies the API table; check its size and required slots before use.
-        // Traits and the notification context outlive native initialization.
-        let api = unsafe {
-            let api = rime_get_api();
-            // Read only the version field until the whole table is known to fit.
-            if api.is_null()
-                || std::ptr::addr_of!((*api).data_size).read()
-                    < (std::mem::size_of::<RimeApi>() - std::mem::size_of::<c_int>()) as c_int
-            {
-                return Err(Error::IncompatibleApi);
-            }
-            let api = &*api;
-            validate_api(api)?;
+        // SAFETY: the exclusive guard serializes runtime access, required
+        // slots were validated, and traits and notification state stay alive.
+        unsafe {
             if !traits.modules.is_empty() {
                 // Register built-ins without applying paths or logging settings.
                 // Some builds do this registration from setup, not at load time.
@@ -214,8 +224,7 @@ impl Engine {
                 NotificationState::HANDLER,
                 Arc::as_ptr(&notifications).cast_mut().cast()
             );
-            api
-        };
+        }
         Ok(Self {
             api,
             notifications,
