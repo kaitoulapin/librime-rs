@@ -1,34 +1,71 @@
 use std::ffi;
-use std::fmt::{Display, Formatter};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("a Rime engine is already running")]
     EngineAlreadyRunning,
+    #[error("the native librime API table is null or too small for this binding")]
     IncompatibleApi,
+    #[error("the native librime API is missing the `{0}` function")]
     MissingApi(&'static str),
+    #[error("unknown Rime module: {0}")]
     UnknownModule(String),
+    #[error("failed to process a Rime key event")]
     ProcessKey,
+    #[error("failed to close the Rime session")]
     CloseSession,
+    #[error("the Rime session does not exist")]
     SessionNotExists,
+    #[error("failed to simulate the Rime key sequence")]
     SimulateKeySequence,
+    #[error("failed to create a Rime session")]
     CreateSession,
+    #[error("failed to read the Rime session status")]
     GetStatus,
+    #[error("failed to read the raw Rime input")]
     GetInput,
+    #[error("failed to replace the raw Rime input")]
     SetInput,
+    #[error("the raw Rime input is not valid UTF-8: {0}")]
     InvalidInputUtf8(#[source] std::str::Utf8Error),
+    #[error("byte offset {offset} is not a UTF-8 boundary in the {len}-byte raw input")]
     InvalidCaretOffset { offset: usize, len: usize },
+    #[error("text passed to librime contains a NUL byte: {0}")]
     CStringNul(#[from] ffi::NulError),
+    #[error("failed to start Rime maintenance")]
     StartMaintenance,
+    #[error("failed to select the Rime schema")]
     SelectSchema,
+    #[error("librime returned an invalid schema list")]
     InvalidSchemaList,
+    #[error("librime returned a schema ID that is not valid UTF-8: {0}")]
     InvalidSchemaId(#[source] std::str::Utf8Error),
 }
 
-impl Display for Error {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(format!("{:?}", self).as_str())
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caret_error_reports_offsets() {
+        let error = Error::InvalidCaretOffset { offset: 2, len: 4 };
+        assert_eq!(
+            error.to_string(),
+            "byte offset 2 is not a UTF-8 boundary in the 4-byte raw input"
+        );
+    }
+
+    #[test]
+    fn nul_error_keeps_its_source() {
+        let source = ffi::CString::new(vec![b'a', 0, b'b']).unwrap_err();
+        let error = Error::from(source);
+        assert!(error.to_string().contains("contains a NUL byte"));
+        let source = std::error::Error::source(&error)
+            .and_then(|error| error.downcast_ref::<ffi::NulError>())
+            .unwrap();
+        assert_eq!(source.nul_position(), 1);
     }
 }
-
-pub type Result<T> = std::result::Result<T, Error>;
