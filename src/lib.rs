@@ -91,7 +91,7 @@ macro_rules! setter_fn_impl {
             pub fn $fn_name(&mut self, path: &str) -> &mut Self {
                 let c_string = CString::new(path).expect("CString creation failed");
                 let ptr = c_string.into_raw();
-                self.inner.$field_name = ptr;
+                self.inner.$field_name = ptr.cast_const();
                 self.resources.push((stringify!($field_name), ptr));
                 self
             }
