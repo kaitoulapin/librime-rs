@@ -1,16 +1,14 @@
 use std::ffi::{CStr, CString};
 use std::fmt::{Debug, Formatter};
-use std::ops::Deref;
 use std::os::raw::{c_char, c_int, c_void};
-use std::path::PathBuf;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use librime_sys::{
     rime_get_api, rime_struct, RimeApi, RimeCommit, RimeContext, RimeKeyCode, RimeModifier,
     RimeSessionId, RimeStatus,
 };
-use once_cell::sync::Lazy;
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
@@ -18,33 +16,11 @@ use crate::errors::{Error, Result};
 
 pub mod errors;
 
-struct RimeApiWrapper(*mut RimeApi);
-
-impl Deref for RimeApiWrapper {
-    type Target = *mut RimeApi;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<*mut RimeApi> for RimeApiWrapper {
-    fn from(value: *mut RimeApi) -> Self {
-        Self(value)
-    }
-}
-
-unsafe impl Send for RimeApiWrapper {}
-unsafe impl Sync for RimeApiWrapper {}
-
-static RIME_API: Lazy<RimeApiWrapper> = Lazy::new(|| unsafe { rime_get_api().into() });
+static ENGINE: Mutex<()> = Mutex::new(());
 
 macro_rules! rime_api_call {
-    ($f:tt, $($arg:tt)*) => {
-        (***RIME_API).$f.unwrap()($($arg)*)
-    };
-    ($f:tt) => {
-        (***RIME_API).$f.unwrap()()
+    ($f:ident $(, $arg:expr)* $(,)?) => {
+        (*rime_get_api()).$f.expect(concat!("missing librime API: ", stringify!($f)))($($arg),*)
     };
 }
 
@@ -56,13 +32,15 @@ macro_rules! new_c_string {
 
 macro_rules! mutex_lock {
     ($e:expr) => {
-        $e.lock().unwrap()
+        $e.lock().unwrap_or_else(|error| error.into_inner())
     };
 }
 
 pub struct Traits {
     inner: librime_sys::RimeTraits,
     resources: Vec<(&'static str /* tag */, *mut c_char /* value */)>,
+    modules: Vec<CString>,
+    module_ptrs: Vec<*const c_char>,
 }
 
 impl Debug for Traits {
@@ -91,7 +69,7 @@ macro_rules! setter_fn_impl {
             pub fn $fn_name(&mut self, path: &str) -> &mut Self {
                 let c_string = CString::new(path).expect("CString creation failed");
                 let ptr = c_string.into_raw();
-                self.inner.$field_name = ptr.cast_const();
+                self.inner.$field_name = ptr;
                 self.resources.push((stringify!($field_name), ptr));
                 self
             }
@@ -115,6 +93,8 @@ impl Traits {
         Self {
             inner: rime_traits,
             resources: Vec::new(),
+            modules: Vec::new(),
+            module_ptrs: Vec::new(),
         }
     }
 
@@ -123,8 +103,20 @@ impl Traits {
         self
     }
 
-    pub fn set_modules(&mut self, _modules: &[&str]) -> &mut Self {
-        todo!()
+    pub fn set_modules(&mut self, modules: &[&str]) -> Result<&mut Self> {
+        let names = modules
+            .iter()
+            .map(|name| CString::new(*name))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let pointers = names
+            .iter()
+            .map(|name| name.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect::<Vec<_>>();
+        self.modules = names;
+        self.module_ptrs = pointers;
+        self.inner.modules = self.module_ptrs.as_mut_ptr();
+        Ok(self)
     }
 }
 
@@ -134,26 +126,89 @@ impl Default for Traits {
     }
 }
 
-pub fn setup(traits: &mut Traits) {
-    unsafe {
-        rime_api_call!(setup, &mut traits.inner);
+/// Owns librime's process-wide engine. Sessions and their results cannot outlive it.
+///
+/// ```compile_fail
+/// fn bad(engine: rime_api::Engine) {
+///     let session = engine.create_session().unwrap();
+///     drop(engine);
+///     drop(session);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Engine {
+    _traits: Traits,
+    _exclusive: MutexGuard<'static, ()>,
+}
+
+impl Engine {
+    pub fn new(mut traits: Traits) -> Result<Self> {
+        let exclusive = match ENGINE.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Err(Error::EngineAlreadyRunning),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        unsafe {
+            let api = rime_get_api();
+            // Read only the version field until the whole table is known to fit.
+            if api.is_null()
+                || std::ptr::addr_of!((*api).data_size).read()
+                    < (std::mem::size_of::<RimeApi>() - std::mem::size_of::<c_int>()) as c_int
+            {
+                return Err(Error::IncompatibleApi);
+            }
+            rime_api_call!(setup, &mut traits.inner);
+            rime_api_call!(initialize, &mut traits.inner);
+            rime_api_call!(
+                set_notification_handler,
+                Some(notification_handler),
+                null_mut()
+            );
+        }
+        Ok(Self {
+            _traits: traits,
+            _exclusive: exclusive,
+        })
+    }
+
+    pub fn create_session(&self) -> Result<Session<'_>> {
+        let session_id = unsafe { rime_api_call!(create_session) };
+        if session_id == 0 {
+            return Err(Error::CreateSession);
+        }
+        Ok(Session {
+            engine: self,
+            session_id,
+        })
+    }
+
+    pub fn set_notification_handler<F>(&self, handler: F)
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
+        let old = mutex_lock!(NOTIFICATION_HANDLER).replace(Arc::new(handler));
+        drop(old);
+    }
+
+    pub fn full_deploy_and_wait(&mut self) -> DeployResult {
+        *mutex_lock!(DEPLOY_RESULT) = None;
+        if unsafe { rime_api_call!(start_maintenance, 1) } == 0 {
+            return DeployResult::Failure;
+        }
+        unsafe { rime_api_call!(join_maintenance_thread) };
+        mutex_lock!(DEPLOY_RESULT).unwrap_or(DeployResult::Failure)
     }
 }
 
-pub fn initialize(traits: &mut Traits) {
-    unsafe {
-        rime_api_call!(initialize, &mut traits.inner);
-        rime_api_call!(
-            set_notification_handler,
-            Some(notification_handler),
-            null_mut()
-        );
-    }
-}
-
-pub fn finalize() {
-    unsafe {
-        rime_api_call!(finalize);
+impl Drop for Engine {
+    fn drop(&mut self) {
+        unsafe {
+            rime_api_call!(join_maintenance_thread);
+            rime_api_call!(set_notification_handler, None, null_mut());
+            rime_api_call!(finalize);
+        }
+        let old = mutex_lock!(NOTIFICATION_HANDLER).take();
+        drop(old);
     }
 }
 
@@ -167,39 +222,24 @@ impl Drop for Traits {
     }
 }
 
-pub fn start_maintenance(full_check: bool) -> Result<()> {
-    if unsafe { rime_api_call!(start_maintenance, full_check as c_int) == 0 } {
-        return Err(Error::StartMaintenance);
-    }
-    Ok(())
+pub struct Session<'engine> {
+    engine: &'engine Engine,
+    session_id: RimeSessionId,
 }
 
-pub fn create_session() -> Result<Session> {
-    let session_id = unsafe { rime_api_call!(create_session) };
-    let session = Session {
-        session_id,
-        closed: false,
-    };
-    if !session.find_session() {
-        return Err(Error::CreateSession);
-    }
-    Ok(session)
-}
-
-pub struct Session {
-    pub session_id: RimeSessionId,
-    pub closed: bool,
-}
-
-impl Drop for Session {
+impl Drop for Session<'_> {
     fn drop(&mut self) {
-        if !self.closed {
-            let _ = self.close();
+        if self.session_id != 0 {
+            let _ = self.close_inner();
         }
     }
 }
 
-impl Session {
+impl<'engine> Session<'engine> {
+    pub fn id(&self) -> RimeSessionId {
+        self.session_id
+    }
+
     pub fn find_session(&self) -> bool {
         unsafe { rime_api_call!(find_session, self.session_id) != 0 }
     }
@@ -224,46 +264,66 @@ impl Session {
         }
     }
 
-    pub fn context(&self) -> Option<Context> {
+    pub fn context(&self) -> Option<Context<'engine>> {
         unsafe {
             rime_struct!(context: RimeContext);
             if rime_api_call!(get_context, self.session_id, &mut context) == 0 {
                 return None;
             }
-            Some(Context { inner: context })
+            Some(Context {
+                inner: context,
+                _engine: self.engine,
+            })
         }
     }
 
-    pub fn commit(&self) -> Option<Commit> {
+    pub fn commit(&self) -> Option<Commit<'engine>> {
         rime_struct!(commit: RimeCommit);
         unsafe {
             if rime_api_call!(get_commit, self.session_id, &mut commit) == 0 {
                 return None;
             }
         }
-        Some(Commit { inner: commit })
+        Some(Commit {
+            inner: commit,
+            _engine: self.engine,
+        })
     }
 
-    pub fn close(&mut self) -> Result<()> {
+    pub fn close(mut self) -> Result<()> {
+        self.close_inner()
+    }
+
+    fn close_inner(&mut self) -> Result<()> {
         unsafe {
             if rime_api_call!(destroy_session, self.session_id) == 0 {
                 Err(Error::CloseSession)
             } else {
-                self.closed = true;
+                self.session_id = 0;
                 Ok(())
             }
         }
     }
 
-    pub fn status(&self) -> Result<Status> {
+    pub fn status(&self) -> Result<Status<'engine>> {
         rime_struct!(status: RimeStatus);
         unsafe {
             if rime_api_call!(get_status, self.session_id, &mut status) == 0 {
                 Err(Error::GetStatus)
             } else {
-                Ok(Status::from_rime(status))
+                Ok(Status::from_rime(status, self.engine))
             }
         }
+    }
+
+    /// Select a zero-based candidate on the displayed page.
+    pub fn select_candidate_on_current_page(&self, index: usize) -> bool {
+        unsafe { rime_api_call!(select_candidate_on_current_page, self.session_id, index) != 0 }
+    }
+
+    /// Request that librime commit the current composition.
+    pub fn commit_composition(&self) -> bool {
+        unsafe { rime_api_call!(commit_composition, self.session_id) != 0 }
     }
 
     pub fn simulate_key_sequence(&self, key_sequence: &str) -> Result<()> {
@@ -308,11 +368,12 @@ impl KeyEvent {
 ///
 /// Same for `Commit`, `Status`.
 #[derive(Debug)]
-pub struct Context {
+pub struct Context<'engine> {
+    _engine: &'engine Engine,
     inner: RimeContext,
 }
 
-impl Context {
+impl Context<'_> {
     pub fn composition(&self) -> Composition<'_> {
         let composition = self.inner.composition;
         Composition {
@@ -414,7 +475,7 @@ fn to_c_str_vec<'a>(ptr: *mut *mut c_char, length: usize) -> Option<Vec<&'a str>
     Some(vec)
 }
 
-impl Drop for Context {
+impl Drop for Context<'_> {
     fn drop(&mut self) {
         unsafe {
             rime_api_call!(free_context, &mut self.inner);
@@ -423,17 +484,18 @@ impl Drop for Context {
 }
 
 #[derive(Debug)]
-pub struct Commit {
+pub struct Commit<'engine> {
+    _engine: &'engine Engine,
     inner: RimeCommit,
 }
 
-impl Commit {
+impl Commit<'_> {
     pub fn text(&self) -> &'_ str {
         to_c_str(self.inner.text)
     }
 }
 
-impl Drop for Commit {
+impl Drop for Commit<'_> {
     fn drop(&mut self) {
         unsafe {
             rime_api_call!(free_commit, &mut self.inner);
@@ -442,7 +504,9 @@ impl Drop for Commit {
 }
 
 #[cfg_attr(feature = "serde", derive(Serialize))]
-pub struct Status {
+pub struct Status<'engine> {
+    #[cfg_attr(feature = "serde", serde(skip))]
+    _engine: &'engine Engine,
     #[cfg_attr(feature = "serde", serde(skip))]
     inner: RimeStatus,
     pub is_disabled: bool,
@@ -454,9 +518,10 @@ pub struct Status {
     pub is_ascii_punct: bool,
 }
 
-impl Status {
-    pub fn from_rime(raw: RimeStatus) -> Self {
+impl<'engine> Status<'engine> {
+    fn from_rime(raw: RimeStatus, engine: &'engine Engine) -> Self {
         Status {
+            _engine: engine,
             inner: raw,
             is_disabled: raw.is_disabled != 0,
             is_composing: raw.is_composing != 0,
@@ -477,37 +542,12 @@ impl Status {
     }
 }
 
-impl Drop for Status {
+impl Drop for Status<'_> {
     fn drop(&mut self) {
         unsafe {
             let _ = rime_api_call!(free_status, &mut self.inner);
         }
     }
-}
-
-pub fn default_user_data_dir() -> PathBuf {
-    #[cfg(target_os = "linux")]
-    match home::home_dir() {
-        None => PathBuf::new(),
-        Some(mut home) => {
-            home.push(".local/share/fcitx5/rime");
-            home
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    // TODO
-    PathBuf::new()
-}
-
-pub fn default_shared_data_dir() -> PathBuf {
-    #[cfg(target_os = "linux")]
-    let dir = PathBuf::from("/usr/share/rime-data/");
-    #[cfg(not(target_os = "linux"))]
-    // TODO
-    let dir = PathBuf::new();
-
-    dir
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -516,66 +556,66 @@ pub enum DeployResult {
     Failure,
 }
 
+type Handler = dyn Fn(&str, &str) + Send + Sync + 'static;
+
+static DEPLOY_RESULT: Mutex<Option<DeployResult>> = Mutex::new(None);
+static NOTIFICATION_HANDLER: Mutex<Option<Arc<Handler>>> = Mutex::new(None);
+
 extern "C" fn notification_handler(
-    _obj: *mut c_void,
+    _object: *mut c_void,
     _session_id: RimeSessionId,
     message_type: *const c_char,
     message_value: *const c_char,
 ) {
-    unsafe {
-        let mut deploy_result = mutex_lock!(DEPLOY_RESULT);
-
-        let message_type = CStr::from_ptr(message_type).to_str().unwrap();
-        let message_value = CStr::from_ptr(message_value).to_str().unwrap();
-        if message_type == "deploy" {
-            match message_value {
-                _ if message_value == "success" => {
-                    deploy_result.replace(DeployResult::Success);
-                }
-                _ if message_value == "failure" => {
-                    deploy_result.replace(DeployResult::Failure);
-                }
-                _ => {}
-            }
+    if message_type.is_null() || message_value.is_null() {
+        return;
+    }
+    let (Ok(kind), Ok(value)) = (
+        unsafe { CStr::from_ptr(message_type) }.to_str(),
+        unsafe { CStr::from_ptr(message_value) }.to_str(),
+    ) else {
+        return;
+    };
+    if kind == "deploy" {
+        let result = match value {
+            "success" => Some(DeployResult::Success),
+            "failure" => Some(DeployResult::Failure),
+            _ => None,
+        };
+        if let Some(result) = result {
+            *mutex_lock!(DEPLOY_RESULT) = Some(result);
         }
-        drop(deploy_result);
-
-        let on_message_handler = mutex_lock!(NOTIFICATION_HANDLER);
-        if let Some(f) = on_message_handler.as_ref() {
-            (**f)(message_type, message_value);
-        }
+    }
+    // Snapshot the callback before invoking user code; do not hold the lock.
+    let callback = mutex_lock!(NOTIFICATION_HANDLER).clone();
+    if let Some(callback) = callback {
+        // A client panic must not unwind through the C callback.
+        let _ = catch_unwind(AssertUnwindSafe(|| callback(kind, value)));
     }
 }
 
-pub trait NotificationHandlerFn: for<'a> Fn(&'a str, &'a str) + 'static + Send {}
-impl<T> NotificationHandlerFn for T where T: for<'a> Fn(&'a str, &'a str) + 'static + Send {}
-type DynNotificationHandlerFn = dyn NotificationHandlerFn<Output = ()>;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-static DEPLOY_RESULT: Lazy<Mutex<Option<DeployResult>>> = Lazy::new(|| Mutex::new(None));
-static NOTIFICATION_HANDLER: Lazy<Mutex<Option<Box<DynNotificationHandlerFn>>>> =
-    Lazy::new(|| Mutex::new(None));
-
-pub fn set_notification_handler<F>(handler: F)
-where
-    F: NotificationHandlerFn,
-{
-    NOTIFICATION_HANDLER
-        .lock()
-        .unwrap()
-        .replace(Box::new(handler));
-}
-
-pub fn full_deploy_and_wait() -> DeployResult {
-    *mutex_lock!(DEPLOY_RESULT) = None;
-    if start_maintenance(true).is_err() {
-        return DeployResult::Failure;
+    #[test]
+    fn notification_releases_lock_before_user_code() {
+        let called = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&called);
+        *mutex_lock!(NOTIFICATION_HANDLER) = Some(Arc::new(move |kind, value| {
+            assert!(NOTIFICATION_HANDLER.try_lock().is_ok());
+            assert_eq!((kind, value), ("deploy", "success"));
+            seen.store(true, Ordering::Relaxed);
+        }));
+        notification_handler(
+            null_mut(),
+            0,
+            b"deploy\0".as_ptr().cast(),
+            b"success\0".as_ptr().cast(),
+        );
+        assert!(called.load(Ordering::Relaxed));
+        assert_eq!(*mutex_lock!(DEPLOY_RESULT), Some(DeployResult::Success));
+        *mutex_lock!(NOTIFICATION_HANDLER) = None;
     }
-
-    unsafe {
-        rime_api_call!(join_maintenance_thread);
-    }
-    if let Some(DeployResult::Success) = *mutex_lock!(DEPLOY_RESULT) {
-        return DeployResult::Success;
-    }
-    DeployResult::Failure
 }

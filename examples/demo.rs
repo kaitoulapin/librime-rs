@@ -1,62 +1,48 @@
-use std::io::{stdin, BufRead};
+use std::env;
+use std::error::Error;
+use std::io::{self, BufRead};
 
-use rime_api::{
-    create_session, full_deploy_and_wait, initialize, set_notification_handler, setup,
-    DeployResult, Traits,
-};
+use rime_api::{DeployResult, Engine, Traits};
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let [shared, user, schema] = args.as_slice() else {
+        return Err("usage: demo <shared-data-dir> <user-data-dir> <schema-id>".into());
+    };
+    std::fs::create_dir_all(user)?;
     let mut traits = Traits::new();
-    traits.set_shared_data_dir("/usr/share/rime-data");
-    traits.set_user_data_dir("/home/bczhc/.local/share/fcitx5/rime");
-    traits.set_distribution_name("Rime");
-    traits.set_distribution_code_name("Rime");
-    traits.set_distribution_version("0.0.0");
+    traits.set_shared_data_dir(shared);
+    traits.set_user_data_dir(user);
+    traits.set_log_dir(user);
+    traits.set_app_name("rime.rust-demo");
 
-    println!("---------- Traits: ----------");
-    println!("{:?}", traits);
-    println!("-----------------------------");
-
-    setup(&mut traits);
-    initialize(&mut traits);
-
-    set_notification_handler(|t, v| {
-        println!("Notification message: {:?}", (t, v));
-    });
-
-    let deploy_result = full_deploy_and_wait();
-    match deploy_result {
-        DeployResult::Success => {
-            println!("Deployment done");
-        }
-        DeployResult::Failure => {
-            panic!("Deployment failed");
-        }
+    let mut engine = Engine::new(traits)?;
+    engine.set_notification_handler(|kind, value| eprintln!("{kind}: {value}"));
+    if engine.full_deploy_and_wait() != DeployResult::Success {
+        return Err("deployment failed".into());
     }
 
-    let mut session = create_session().unwrap();
-    session.select_schema("092wubi").unwrap();
-
-    let mut stdin = stdin().lock();
-    loop {
-        let mut line = String::new();
-        stdin.read_line(&mut line).unwrap();
-        let line = line.strip_suffix('\n').unwrap();
-
+    let session = engine.create_session()?;
+    session.select_schema(schema)?;
+    for line in io::stdin().lock().lines() {
+        let line = line?;
         if line == "exit" {
-            session.close().unwrap();
             break;
         }
-
-        // let event = KeyEvent::new(RimeKeyCode_XK_g, 0);
-        // println!("{:?}", session.process_key(event));
-        session.simulate_key_sequence(line).unwrap();
-        let c = session.context();
-        println!("{:?}", c);
-        if let Some(c) = c {
-            println!("{:?}", c.composition());
-            println!("{:?}", c.menu());
+        if line == ":select" {
+            session.select_candidate_on_current_page(0);
+        } else if line == ":commit" {
+            session.commit_composition();
+        } else {
+            session.simulate_key_sequence(&line)?;
         }
-        println!("{:?}", session.commit());
+        if let Some(context) = session.context() {
+            println!("{:?}", context.menu().candidates);
+        }
+        if let Some(commit) = session.commit() {
+            println!("Commit: {}", commit.text());
+        }
     }
+    session.close()?;
+    Ok(())
 }

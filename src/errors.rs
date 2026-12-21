@@ -4,6 +4,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    EngineAlreadyRunning,
+    IncompatibleApi,
     ProcessKey,
     CloseSession,
     SessionNotExists,
