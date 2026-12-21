@@ -137,6 +137,14 @@ setter_fn_impl!(prebuilt_data_dir, set_prebuilt_data_dir);
 setter_fn_impl!(staging_dir, set_staging_dir);
 
 impl Traits {
+    pub(crate) fn settings_user_dir(&self) -> Option<&std::path::Path> {
+        self.resources
+            .iter()
+            .find(|(name, _)| *name == "user_data_dir")
+            .and_then(|(_, value)| value.to_str().ok())
+            .map(std::path::Path::new)
+    }
+
     pub fn new() -> Self {
         rime_struct!(rime_traits: librime_sys::RimeTraits);
         Self {

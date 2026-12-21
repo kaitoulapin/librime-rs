@@ -48,6 +48,7 @@ mod ffi;
 mod levers;
 mod notification;
 mod session;
+mod settings;
 mod snapshot;
 
 pub use candidates::OwnedCandidate;
@@ -55,6 +56,7 @@ pub use deployer::Deployer;
 pub use engine::{Engine, Schema, Traits};
 pub use notification::{DeployResult, Notification, Notifications};
 pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session};
+pub use settings::{SchemaSelection, UserSettings};
 pub use snapshot::{Candidate, Commit, Composition, Context, Menu, Status};
 
 #[cfg(test)]

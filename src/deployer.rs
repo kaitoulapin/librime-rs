@@ -160,6 +160,14 @@ impl Deployer {
         crate::levers::import_user_dictionary(self.api, name, file.as_ref())
     }
 
+    pub(crate) fn settings_user_dir(&self) -> Option<&Path> {
+        self._traits.settings_user_dir()
+    }
+
+    pub(crate) fn settings_rime_api(&self) -> &RimeApi {
+        self.api
+    }
+
     fn user_sync_directory(&self) -> Result<PathBuf> {
         let get_dir = self
             .api

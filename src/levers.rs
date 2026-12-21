@@ -170,7 +170,7 @@ pub(crate) fn import_user_dictionary(rime: &RimeApi, name: &str, path: &Path) ->
     })
 }
 
-fn levers_prefix(rime: &RimeApi, end: usize) -> Result<*const RimeLeversApi> {
+pub(crate) fn levers_prefix(rime: &RimeApi, end: usize) -> Result<*const RimeLeversApi> {
     // SAFETY: the owner validated find_module and keeps librime initialized.
     let module = unsafe { rime_api_call!(rime, find_module, c"levers".as_ptr()) };
     if module.is_null()

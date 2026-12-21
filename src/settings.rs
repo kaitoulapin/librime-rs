@@ -1,0 +1,340 @@
+use std::collections::HashSet;
+use std::ffi::{CStr, CString, c_char};
+use std::mem::{offset_of, size_of};
+use std::path::PathBuf;
+use std::ptr::{NonNull, addr_of, null_mut};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use librime_sys::{
+    RimeConfig, RimeConfigIterator, RimeCustomSettings, RimeLeversApi, RimeSchemaList,
+    RimeSchemaListItem, RimeSwitcherSettings,
+};
+
+use crate::Deployer;
+use crate::engine::Schema;
+use crate::errors::{Error, Result};
+use crate::levers::levers_prefix;
+
+type Destroy = unsafe extern "C" fn(*mut RimeCustomSettings);
+
+/// Installed schemes and enabled scheme IDs in switcher order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemaSelection {
+    pub available: Vec<Schema>,
+    pub enabled: Vec<String>,
+}
+
+/// Owns a loaded customization file while exclusively borrowing its deployer.
+///
+/// Changes are only written by [Self::save]. Reading the configuration
+/// queries the deployed base, not mutations buffered for the next deployment.
+pub struct UserSettings<'d> {
+    runtime: &'d mut Deployer,
+    api: *const RimeLeversApi,
+    raw: NonNull<RimeCustomSettings>,
+    destroy: Destroy,
+    custom_path: Option<PathBuf>,
+}
+
+// Read one slot, not a reference to the entire versioned ABI table.
+macro_rules! slot {
+    ($api:expr, $slot:ident) => {{
+        // SAFETY: UserSettings::load checks the prefix containing every slot
+        // used by this module. The initialized Deployer outlives each call.
+        unsafe { addr_of!((*$api).$slot).read() }
+            .ok_or(Error::MissingApi(concat!("levers.", stringify!($slot))))?
+    }};
+}
+
+impl Deployer {
+    /// Reads the scheme catalog and the effective, deployed switcher order.
+    pub fn switcher_schemas(&mut self) -> Result<SchemaSelection> {
+        let settings = UserSettings::load(self, "default", None)?;
+        let available = settings.schema_list(true)?;
+        let enabled = settings
+            .schema_list(false)?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        Ok(SchemaSelection { available, enabled })
+    }
+
+    /// Saves the exact enabled scheme list, in the supplied order.
+    ///
+    /// Deploy the workspace after saving. An empty list, unknown ID, or
+    /// duplicate is rejected without writing the configuration.
+    pub fn save_switcher_schemas(&mut self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Err(Error::InvalidSchemaSelection(
+                "select at least one scheme".into(),
+            ));
+        }
+        let count = i32::try_from(ids.len())
+            .map_err(|_| Error::InvalidSchemaSelection("too many schemes".into()))?;
+        let mut settings = UserSettings::load(self, "default", None)?;
+        let available: HashSet<_> = settings
+            .schema_list(true)?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        let mut unique = HashSet::new();
+        for id in ids {
+            if !available.contains(id) {
+                return Err(Error::InvalidSchemaSelection(format!(
+                    "unknown scheme {id:?}"
+                )));
+            }
+            if !unique.insert(id) {
+                return Err(Error::InvalidSchemaSelection(format!(
+                    "duplicate scheme {id:?}"
+                )));
+            }
+        }
+        let values = ids
+            .iter()
+            .map(|id| CString::new(id.as_str()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut pointers = values.iter().map(|id| id.as_ptr()).collect::<Vec<_>>();
+        let select = slot!(settings.api, select_schemas);
+        // SAFETY: this handle is the switcher subtype; each pointer is a
+        // live NUL-terminated ID for the synchronous call.
+        if unsafe { select(settings.raw.as_ptr().cast(), pointers.as_mut_ptr(), count) } == 0 {
+            return Err(Error::SettingsOperation("select schemes"));
+        }
+        settings.save()
+    }
+
+    /// Opens a customization such as "weasel" and keeps its native storage alive.
+    pub fn user_settings(&mut self, config_id: &str, generator: &str) -> Result<UserSettings<'_>> {
+        UserSettings::load(self, config_id, Some(generator))
+    }
+}
+
+impl<'d> UserSettings<'d> {
+    fn load(runtime: &'d mut Deployer, id: &str, generator: Option<&str>) -> Result<Self> {
+        // A config ID is a file stem, not a user-supplied path.
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(Error::SettingsOperation("validate configuration ID"));
+        }
+        // Native load reports false if there is no custom file yet. Accept
+        // first-run only when we know the file is absent; don't overwrite an
+        // existing malformed or unreadable file.
+        let custom_path = runtime
+            .settings_user_dir()
+            .map(|dir| dir.join(format!("{id}.custom.yaml")));
+        let first_run = custom_path
+            .as_ref()
+            .map(std::fs::symlink_metadata)
+            .is_some_and(|result| {
+                result.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            });
+        let api = levers_prefix(
+            runtime.settings_rime_api(),
+            offset_of!(RimeLeversApi, get_hotkeys),
+        )?;
+        let destroy = slot!(api, custom_settings_destroy);
+        let load = slot!(api, load_settings);
+        let raw = if let Some(generator) = generator {
+            let init = slot!(api, custom_settings_init);
+            let id = CString::new(id)?;
+            let generator = CString::new(generator)?;
+            // SAFETY: both NUL-terminated strings live through the call and
+            // librime copies them into the initialized settings object.
+            unsafe { init(id.as_ptr(), generator.as_ptr()) }
+        } else {
+            let init = slot!(api, switcher_settings_init);
+            // SAFETY: librime's switcher handle derives from CustomSettings
+            // and the same destruction and load functions accept it.
+            unsafe { init().cast() }
+        };
+        let raw = NonNull::new(raw).ok_or(Error::SettingsOperation("create settings"))?;
+        let settings = Self {
+            runtime,
+            api,
+            raw,
+            destroy,
+            custom_path,
+        };
+        // SAFETY: settings now owns the initialized handle, even on load failure.
+        if unsafe { load(settings.raw.as_ptr()) } == 0 && !first_run {
+            return Err(Error::SettingsOperation("load existing customization"));
+        }
+        Ok(settings)
+    }
+
+    fn schema_list(&self, available: bool) -> Result<Vec<Schema>> {
+        let list = if available {
+            slot!(self.api, get_available_schema_list)
+        } else {
+            slot!(self.api, get_selected_schema_list)
+        };
+        let destroy = slot!(self.api, schema_list_destroy);
+        let mut result = SchemaArray {
+            raw: RimeSchemaList::default(),
+            destroy,
+        };
+        let handle: *mut RimeSwitcherSettings = self.raw.as_ptr().cast();
+        // SAFETY: private callers use only the switcher subtype; the guard
+        // owns the native array and keeps its source settings alive.
+        if unsafe { list(handle, &raw mut result.raw) } == 0 || result.raw.size == 0 {
+            return Ok(Vec::new());
+        }
+        let len = result.raw.size;
+        if result.raw.list.is_null()
+            || !result.raw.list.is_aligned()
+            || len > isize::MAX as usize / size_of::<RimeSchemaListItem>()
+        {
+            return Err(Error::InvalidSchemaList);
+        }
+        // SAFETY: the initialized list is readable for len entries while
+        // result and the settings (which own the referenced strings) live.
+        let entries = unsafe { std::slice::from_raw_parts(result.raw.list, len) };
+        entries
+            .iter()
+            .map(|entry| {
+                // SAFETY: the list's ID and optional name are NUL-terminated;
+                // copy both before releasing the settings and list.
+                let id = unsafe { copy_text(entry.schema_id) }?.ok_or(Error::InvalidSchemaList)?;
+                // SAFETY: selected entries may have no name; copy_text handles null.
+                let name = unsafe { copy_text(entry.name) }?.unwrap_or_default();
+                Ok(Schema { id, name })
+            })
+            .collect()
+    }
+
+    fn config(&self) -> Result<RimeConfig> {
+        let config = slot!(self.api, settings_get_config);
+        let mut value = RimeConfig { ptr: null_mut() };
+        // SAFETY: the result is borrowed from the live settings handle. The
+        // private caller never closes it or exposes the native pointer.
+        if unsafe { config(self.raw.as_ptr(), &raw mut value) } == 0 || value.ptr.is_null() {
+            return Err(Error::SettingsOperation("read deployed configuration"));
+        }
+        Ok(value)
+    }
+
+    /// Reads and copies a string from the deployed configuration.
+    pub fn string(&self, key: &str) -> Result<Option<String>> {
+        let key = CString::new(key)?;
+        let mut config = self.config()?;
+        let get = self
+            .runtime
+            .settings_rime_api()
+            .config_get_cstring
+            .ok_or(Error::MissingApi("config_get_cstring"))?;
+        // SAFETY: the borrowed config and key remain live while the result is copied.
+        unsafe { copy_text(get(&raw mut config, key.as_ptr())) }
+    }
+
+    /// Copies the immediate keys in a deployed configuration map.
+    pub fn map_keys(&self, key: &str) -> Result<Vec<String>> {
+        let key = CString::new(key)?;
+        let mut config = self.config()?;
+        let api = self.runtime.settings_rime_api();
+        let begin = api
+            .config_begin_map
+            .ok_or(Error::MissingApi("config_begin_map"))?;
+        let next = api.config_next.ok_or(Error::MissingApi("config_next"))?;
+        let end = api.config_end.ok_or(Error::MissingApi("config_end"))?;
+        let mut raw = RimeConfigIterator::default();
+        // SAFETY: all storage is live. A successful begin owns an iterator
+        // whose backing config remains borrowed from this settings object.
+        if unsafe { begin(&raw mut raw, &raw mut config, key.as_ptr()) } == 0 {
+            return Ok(Vec::new());
+        }
+        let mut iter = ConfigIterator { raw, end };
+        let mut keys = Vec::new();
+        // SAFETY: this is the live iterator initialized by begin.
+        while unsafe { next(&raw mut iter.raw) } != 0 {
+            // SAFETY: the current key stays live until the next iteration.
+            if let Some(key) = unsafe { copy_text(iter.raw.key) }? {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Stages a string patch. Call [Self::save] to persist it.
+    pub fn set_string(&mut self, key: &str, value: &str) -> Result<()> {
+        let key = CString::new(key)?;
+        let value = CString::new(value)?;
+        let set = slot!(self.api, customize_string);
+        // SAFETY: the live handle and both NUL-terminated strings last until return.
+        if unsafe { set(self.raw.as_ptr(), key.as_ptr(), value.as_ptr()) } == 0 {
+            return Err(Error::SettingsOperation("stage a string customization"));
+        }
+        Ok(())
+    }
+
+    /// Writes staged changes. Deploy the profile afterward to make them effective.
+    pub fn save(&mut self) -> Result<()> {
+        let save = slot!(self.api, save_settings);
+        // librime stores build dependency timestamps as whole seconds. If
+        // successive writes land in the same tick it may reuse stale output.
+        // Wait only on a same-second rewrite rather than backdating the file.
+        if let Some(path) = &self.custom_path
+            && let Ok(previous) = std::fs::metadata(path).and_then(|meta| meta.modified())
+            && let (Ok(previous), Ok(now)) = (
+                previous.duration_since(UNIX_EPOCH),
+                SystemTime::now().duration_since(UNIX_EPOCH),
+            )
+            && previous.as_secs() == now.as_secs()
+        {
+            std::thread::sleep(Duration::from_nanos(
+                1_000_000_000 - u64::from(now.subsec_nanos()),
+            ));
+        }
+        // SAFETY: this is the live CustomSettings handle owned by self.
+        if unsafe { save(self.raw.as_ptr()) } == 0 {
+            return Err(Error::SettingsOperation("save customization"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for UserSettings<'_> {
+    fn drop(&mut self) {
+        // SAFETY: this guard uniquely owns the live handle and releases it once.
+        unsafe { (self.destroy)(self.raw.as_ptr()) };
+    }
+}
+
+struct SchemaArray {
+    raw: RimeSchemaList,
+    destroy: unsafe extern "C" fn(*mut RimeSchemaList),
+}
+
+impl Drop for SchemaArray {
+    fn drop(&mut self) {
+        // SAFETY: the guard owns the list's storage; the native destructor also
+        // accepts an empty list, and does not free its borrowed strings.
+        unsafe { (self.destroy)(&raw mut self.raw) };
+    }
+}
+
+struct ConfigIterator {
+    raw: RimeConfigIterator,
+    end: unsafe extern "C" fn(*mut RimeConfigIterator),
+}
+
+impl Drop for ConfigIterator {
+    fn drop(&mut self) {
+        // SAFETY: this guard is constructed only after a successful begin.
+        unsafe { (self.end)(&raw mut self.raw) };
+    }
+}
+
+unsafe fn copy_text(ptr: *const c_char) -> Result<Option<String>> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: callers supply a valid NUL-terminated result with live storage.
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map(|text| Some(text.to_owned()))
+        .map_err(Error::InvalidSettingsUtf8)
+}

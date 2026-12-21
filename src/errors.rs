@@ -12,9 +12,7 @@ pub enum Error {
     MissingApi(&'static str),
     #[error("unknown Rime module: {0}")]
     UnknownModule(String),
-    #[error(
-        "the native librime levers API is unavailable or lacks the required dictionary operation"
-    )]
+    #[error("the native librime levers API is unavailable or lacks the requested operation")]
     IncompatibleLeversApi,
     #[error(
         "listing Rime user dictionaries requires the dict module; include \"default\", \"dict\", or \"deployer\" in Traits::set_modules"
@@ -38,6 +36,12 @@ pub enum Error {
     InvalidUserSyncDirectory,
     #[error("the Rime user sync directory is not valid UTF-8: {0}")]
     InvalidUserSyncDirectoryUtf8(#[source] std::str::Utf8Error),
+    #[error("librime could not {0}")]
+    SettingsOperation(&'static str),
+    #[error("invalid Rime scheme selection: {0}")]
+    InvalidSchemaSelection(String),
+    #[error("librime returned invalid UTF-8 in settings: {0}")]
+    InvalidSettingsUtf8(#[source] std::str::Utf8Error),
     #[error("failed to process a Rime key event")]
     ProcessKey,
     #[error("failed to close the Rime session")]
