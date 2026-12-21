@@ -20,8 +20,9 @@ writable user-data directory, and a schema ID available in that data:
 cargo run --locked --example demo -- <shared-data-dir> <user-data-dir> <schema-id>
 ```
 
-Type a key sequence to see candidates, then `:select` to select the first one,
-or `:commit` to commit the current composition.
+Type a key sequence to see the preedit and candidate page. Try `:select 2`
+to select the second candidate on that page, or `print candidate list` to
+inspect the full list. Type `:help` for all commands.
 
 For a candidate panel, read the [current page] with `context.menu()`.
 Use [range reads] instead when the UI needs to scroll or prefetch across pages.
