@@ -22,3 +22,13 @@ do not call back into the engine from them.
 
 On Windows, a fresh build stages the SDK DLLs next to the example executable.
 If distributing the executable separately, include its matching runtime DLLs.
+
+To package the Unix example with a matching locally installed SDK:
+
+```sh
+sh scripts/package-demo.sh /path/to/rime/dist ./demo-dist
+```
+
+The package contains the executable and the real versioned library file, not
+a build-cache symlink. The executable searches its own directory at runtime.
+This is a native build and does not bundle schemas or system libraries.
