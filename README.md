@@ -5,6 +5,7 @@ A Rust wrapper around librime's C API, using the published
 not need a vendored copy of the bindings.
 
 ```sh
+cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 cargo run --locked --example demo -- <shared-data-dir> <user-data-dir> <schema-id>
 ```

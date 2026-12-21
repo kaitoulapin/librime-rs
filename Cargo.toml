@@ -17,6 +17,12 @@ serde = { version = "1.0.230", features = ["derive"], optional = true }
 [features]
 serde = ["dep:serde"]
 
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [package.metadata.docs.rs]
 # The sys crate ships an offline bindings snapshot for this target only.
 default-target = "x86_64-unknown-linux-gnu"

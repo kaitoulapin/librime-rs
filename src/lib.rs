@@ -189,6 +189,9 @@ impl Engine {
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
         };
         let notifications = Arc::new(NotificationState::default());
+        // SAFETY: the exclusive guard serializes engine access. The linked SDK
+        // supplies the API table; check its size and required slots before use.
+        // Traits and the notification context outlive native initialization.
         let api = unsafe {
             let api = rime_get_api();
             // Read only the version field until the whole table is known to fit.
@@ -225,6 +228,7 @@ impl Engine {
     }
 
     pub fn create_session(&self) -> Result<Session<'_>> {
+        // SAFETY: self owns the initialized engine and a validated API table.
         let session_id = unsafe { rime_api_call!(self.api, create_session) };
         if session_id == 0 {
             return Err(Error::CreateSession);
@@ -244,9 +248,12 @@ impl Engine {
 
     pub fn full_deploy_and_wait(&mut self) -> DeployResult {
         mutex_lock!(self.notifications.inner).deploy_result = None;
+        // SAFETY: exclusive &mut self access keeps sessions and other calls
+        // from using the engine concurrently with maintenance.
         if unsafe { rime_api_call!(self.api, start_maintenance, 1) } == 0 {
             return DeployResult::Failure;
         }
+        // SAFETY: this engine owns the maintenance worker just started above.
         unsafe { rime_api_call!(self.api, join_maintenance_thread) };
         mutex_lock!(self.notifications.inner)
             .deploy_result
@@ -256,9 +263,9 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // SAFETY: sessions and snapshots cannot outlive the engine. Join the
+        // worker and unregister the callback while its context is still alive.
         unsafe {
-            // Keep the callback context alive until the native worker is joined
-            // and the callback is unregistered.
             rime_api_call!(self.api, join_maintenance_thread);
             rime_api_call!(self.api, set_notification_handler, None, null_mut());
             rime_api_call!(self.api, finalize);
@@ -285,12 +292,15 @@ impl<'engine> Session<'engine> {
     }
 
     pub fn find_session(&self) -> bool {
+        // SAFETY: the engine is live, and librime checks this opaque session ID.
         unsafe { rime_api_call!(self.engine.api, find_session, self.session_id) != 0 }
     }
 
     pub fn select_schema(&self, id: &str) -> Result<()> {
+        let s = CString::new(id)?;
+        // SAFETY: the engine and session are live, and s remains a valid C
+        // string for the duration of this call.
         unsafe {
-            let s = CString::new(id)?;
             if rime_api_call!(self.engine.api, select_schema, self.session_id, s.as_ptr()) == 0 {
                 return Err(Error::SelectSchema);
             }
@@ -299,6 +309,7 @@ impl<'engine> Session<'engine> {
     }
 
     pub fn process_key(&self, key: KeyEvent) -> KeyStatus {
+        // SAFETY: the engine and session are live; both arguments are C ints.
         let status = unsafe {
             rime_api_call!(
                 self.engine.api,
@@ -316,8 +327,10 @@ impl<'engine> Session<'engine> {
     }
 
     pub fn context(&self) -> Option<Context<'engine>> {
+        rime_struct!(context: RimeContext);
+        // SAFETY: the live session writes into a fresh, size-initialized
+        // output buffer. On success Context takes ownership of that snapshot.
         unsafe {
-            rime_struct!(context: RimeContext);
             if rime_api_call!(self.engine.api, get_context, self.session_id, &mut context) == 0 {
                 return None;
             }
@@ -331,6 +344,8 @@ impl<'engine> Session<'engine> {
     /// Retrieves and clears the last committed text; does not commit composition.
     pub fn take_commit(&self) -> Option<Commit<'engine>> {
         rime_struct!(commit: RimeCommit);
+        // SAFETY: the live session writes into a fresh, size-initialized buffer.
+        // Commit owns the output only after a successful call.
         unsafe {
             if rime_api_call!(self.engine.api, get_commit, self.session_id, &mut commit) == 0 {
                 return None;
@@ -348,6 +363,7 @@ impl<'engine> Session<'engine> {
 
     fn close_inner(&mut self) -> Result<()> {
         let id = std::mem::take(&mut self.session_id);
+        // SAFETY: this consumes the session ID once while the engine is live.
         if unsafe { rime_api_call!(self.engine.api, destroy_session, id) } == 0 {
             Err(Error::CloseSession)
         } else {
@@ -357,6 +373,8 @@ impl<'engine> Session<'engine> {
 
     pub fn status(&self) -> Result<Status<'engine>> {
         rime_struct!(status: RimeStatus);
+        // SAFETY: the live session writes into a fresh, size-initialized buffer.
+        // Status owns the output only after a successful call.
         unsafe {
             if rime_api_call!(self.engine.api, get_status, self.session_id, &mut status) == 0 {
                 Err(Error::GetStatus)
@@ -368,6 +386,7 @@ impl<'engine> Session<'engine> {
 
     /// Select a zero-based candidate on the displayed page.
     pub fn select_candidate_on_current_page(&self, index: usize) -> bool {
+        // SAFETY: the session is live, and librime handles the numeric index.
         unsafe {
             rime_api_call!(
                 self.engine.api,
@@ -380,12 +399,15 @@ impl<'engine> Session<'engine> {
 
     /// Request that librime commit the current composition.
     pub fn commit_composition(&self) -> bool {
+        // SAFETY: the engine and session remain live for the entire call.
         unsafe { rime_api_call!(self.engine.api, commit_composition, self.session_id) != 0 }
     }
 
     pub fn simulate_key_sequence(&self, key_sequence: &str) -> Result<()> {
+        let key_sequence = CString::new(key_sequence)?;
+        // SAFETY: the session is live and the C string remains valid throughout
+        // the synchronous native call.
         unsafe {
-            let key_sequence = CString::new(key_sequence)?;
             if rime_api_call!(
                 self.engine.api,
                 simulate_key_sequence,
@@ -411,8 +433,8 @@ pub struct KeyEvent {
 impl KeyEvent {
     pub fn new(key_code: RimeKeyCode, modifiers: RimeModifier) -> Self {
         Self {
-            key_code: key_code as i32,
-            modifiers: modifiers as i32,
+            key_code,
+            modifiers,
         }
     }
 }
@@ -451,10 +473,14 @@ impl Context<'_> {
             // entries, and each entry owns its nullable NUL-terminated strings.
             unsafe { std::slice::from_raw_parts(menu.candidates, len) }
                 .iter()
-                .map(|candidate| unsafe {
-                    Candidate {
-                        text: native_text(self, candidate.text).unwrap_or_default(),
-                        comment: native_text(self, candidate.comment),
+                .map(|candidate| {
+                    // SAFETY: candidate strings belong to this snapshot, and
+                    // we return borrows tied to that snapshot.
+                    unsafe {
+                        Candidate {
+                            text: native_text(self, candidate.text).unwrap_or_default(),
+                            comment: native_text(self, candidate.comment),
+                        }
                     }
                 })
                 .collect()
@@ -486,7 +512,10 @@ impl Context<'_> {
         Some(
             labels
                 .iter()
-                .map(|&label| unsafe { native_text(self, label).unwrap_or_default() })
+                .map(|&label| {
+                    // SAFETY: the snapshot owns every label string in the array.
+                    unsafe { native_text(self, label).unwrap_or_default() }
+                })
                 .collect(),
         )
     }
@@ -531,17 +560,22 @@ unsafe fn native_cstr(_owner: &impl Sized, ptr: *const c_char) -> Option<&CStr> 
     if ptr.is_null() {
         None
     } else {
+        // SAFETY: the caller guarantees a readable terminated string for the
+        // owner's borrow, and the null case was handled above.
         Some(unsafe { CStr::from_ptr(ptr) })
     }
 }
 
 // SAFETY: same requirements as native_cstr.
 unsafe fn native_text(owner: &impl Sized, ptr: *const c_char) -> Option<Cow<'_, str>> {
+    // SAFETY: this helper requires exactly the same contract as native_cstr.
     unsafe { native_cstr(owner, ptr) }.map(CStr::to_string_lossy)
 }
 
 impl Drop for Context<'_> {
     fn drop(&mut self) {
+        // SAFETY: this snapshot is released exactly once with its matching
+        // native free_context operation while its engine is still live.
         unsafe {
             rime_api_call!(self._engine.api, free_context, &mut self.inner);
         }
@@ -563,6 +597,8 @@ impl Commit<'_> {
 
 impl Drop for Commit<'_> {
     fn drop(&mut self) {
+        // SAFETY: this snapshot is released exactly once with its matching
+        // native free_commit operation while its engine is still live.
         unsafe {
             rime_api_call!(self._engine.api, free_commit, &mut self.inner);
         }
@@ -612,6 +648,8 @@ impl<'engine> Status<'engine> {
 
 impl Drop for Status<'_> {
     fn drop(&mut self) {
+        // SAFETY: this snapshot is released exactly once with its matching
+        // native free_status operation while its engine is still live.
         unsafe {
             let _ = rime_api_call!(self._engine.api, free_status, &mut self.inner);
         }
@@ -667,9 +705,15 @@ extern "C" fn notification_handler(
     // has joined and librime has unregistered this callback. The native string
     // buffers are NUL-terminated and live until this call returns.
     let state = unsafe { &*object.cast::<NotificationState>() };
-    let (Some(kind), Some(value)) = (unsafe { native_text(state, message_type) }, unsafe {
-        native_text(state, message_value)
-    }) else {
+    // SAFETY: librime supplies both nullable C strings for the duration of this
+    // callback. The strings are copied into owned data before returning.
+    let (kind, value) = unsafe {
+        (
+            native_text(state, message_type),
+            native_text(state, message_value),
+        )
+    };
+    let (Some(kind), Some(value)) = (kind, value) else {
         return;
     };
     let deploy_result = if session_id == 0 && kind == "deploy" {
@@ -795,11 +839,14 @@ mod tests {
     #[test]
     fn native_text_handles_null_and_invalid_utf8() {
         let text = c"invalid: \xff";
-        // SAFETY: text lives as long as the borrowed owner.
-        assert_eq!(
-            unsafe { native_text(&text, text.as_ptr()) }.unwrap(),
-            "invalid: \u{fffd}"
-        );
-        assert!(unsafe { native_text(&text, std::ptr::null()) }.is_none());
+        // SAFETY: the C string outlives the result, and null is explicitly permitted.
+        let (decoded, absent) = unsafe {
+            (
+                native_text(&text, text.as_ptr()),
+                native_text(&text, std::ptr::null()),
+            )
+        };
+        assert_eq!(decoded.unwrap(), "invalid: \u{fffd}");
+        assert!(absent.is_none());
     }
 }
