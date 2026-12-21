@@ -6,13 +6,19 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 description = "A wrapper for librime `rime_api.h`"
 repository = "https://github.com/kaitoulapin/librime-rs"
-documentation = "https://docs.rs/rime-api/latest/rime-api"
+documentation = "https://github.com/kaitoulapin/librime-rs#readme"
 categories = ["api-bindings"]
 
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.2" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.3" }
 thiserror = "2.0.21"
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 
 [features]
 serde = ["dep:serde"]
+
+[package.metadata.docs.rs]
+# The sys crate ships an offline bindings snapshot for this target only.
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
+all-features = true

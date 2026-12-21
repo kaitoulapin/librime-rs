@@ -1,7 +1,7 @@
 # rime-api: Xmake SDK edition
 
 A Rust wrapper around librime's C API, using the published
-`librime-sys-xbuild` 0.5.0-xbuild.2 crate for native SDK provisioning. The application does
+`librime-sys-xbuild` 0.5.0-xbuild.3 crate for native SDK provisioning. The application does
 not need a vendored copy of the bindings.
 
 ```sh

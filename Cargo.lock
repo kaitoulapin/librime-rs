@@ -405,9 +405,9 @@ dependencies = [
 
 [[package]]
 name = "librime-sys-xbuild"
-version = "0.5.0-xbuild.2"
+version = "0.5.0-xbuild.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84dd8694335ebd2466f30d577885b9965d64299fcb67acac1876713469503386"
+checksum = "9de80c825c5bf739050b81c1b3ac47d990ecbf094584974be0294b6d5b8b1641"
 dependencies = [
  "bindgen",
  "bzip2",
