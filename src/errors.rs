@@ -17,6 +17,8 @@ pub enum Error {
     CStringNul(#[from] ffi::NulError),
     StartMaintenance,
     SelectSchema,
+    InvalidSchemaList,
+    InvalidSchemaId(#[source] std::str::Utf8Error),
 }
 
 impl Display for Error {

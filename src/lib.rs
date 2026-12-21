@@ -7,8 +7,8 @@ use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use librime_sys::{
-    RimeApi, RimeCommit, RimeContext, RimeKeyCode, RimeModifier, RimeSessionId, RimeStatus,
-    rime_get_api, rime_struct,
+    RimeApi, RimeCommit, RimeContext, RimeKeyCode, RimeModifier, RimeSchemaList,
+    RimeSchemaListItem, RimeSessionId, RimeStatus, rime_get_api, rime_struct,
 };
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -55,6 +55,13 @@ fn validate_api(api: &RimeApi) -> Result<()> {
         commit_composition,
         simulate_key_sequence,
         find_module,
+        get_schema_list,
+        free_schema_list,
+        get_option,
+        set_option,
+        clear_composition,
+        change_page,
+        highlight_candidate_on_current_page,
     );
     Ok(())
 }
@@ -244,6 +251,23 @@ impl Engine {
         })
     }
 
+    /// Returns the selectable schemes from the deployed configuration.
+    ///
+    /// An absent or empty native schema list yields an empty vector. Each
+    /// entry owns its strings and can outlive this engine.
+    pub fn schemas(&self) -> Result<Vec<Schema>> {
+        let mut schemas = SchemaList {
+            engine: self,
+            raw: RimeSchemaList::default(),
+        };
+        // SAFETY: the engine is initialized; the guard owns a fresh writable
+        // output structure and will release any native allocation via Drop.
+        if unsafe { rime_api_call!(self.api, get_schema_list, &mut schemas.raw) } == 0 {
+            return Ok(Vec::new());
+        }
+        schemas.to_owned_schemas()
+    }
+
     /// Drains queued notifications. Process these after the native call returns.
     /// The queue keeps the latest 256 events and reports any discarded events.
     pub fn take_notifications(&self) -> Notifications {
@@ -276,6 +300,76 @@ impl Drop for Engine {
             rime_api_call!(self.api, finalize);
         }
     }
+}
+
+/// A selectable scheme in the engine's deployed configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Schema {
+    /// Identifier to pass to [Session::select_schema].
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+}
+
+struct SchemaList<'engine> {
+    engine: &'engine Engine,
+    raw: RimeSchemaList,
+}
+
+impl SchemaList<'_> {
+    fn to_owned_schemas(&self) -> Result<Vec<Schema>> {
+        let len = self.raw.size;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        if self.raw.list.is_null()
+            || !self.raw.list.is_aligned()
+            || len > isize::MAX as usize / std::mem::size_of::<RimeSchemaListItem>()
+        {
+            return Err(Error::InvalidSchemaList);
+        }
+        // SAFETY: after a successful get_schema_list, the guard owns this
+        // initialized array until Drop. The slice stays within that borrow.
+        let entries = unsafe { std::slice::from_raw_parts(self.raw.list, len) };
+        entries
+            .iter()
+            .map(|entry| {
+                // SAFETY: each initialized entry owns NUL-terminated strings for
+                // the list's lifetime. Copy the contents before freeing the list.
+                let (id, name) = unsafe {
+                    (
+                        native_cstr(self, entry.schema_id),
+                        native_text(self, entry.name),
+                    )
+                };
+                let id = id
+                    .ok_or(Error::InvalidSchemaList)?
+                    .to_str()
+                    .map_err(Error::InvalidSchemaId)?;
+                let name = name.ok_or(Error::InvalidSchemaList)?;
+                Ok(Schema {
+                    id: id.to_owned(),
+                    name: name.into_owned(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Drop for SchemaList<'_> {
+    fn drop(&mut self) {
+        // SAFETY: self owns the native list or an empty zero-initialized list;
+        // free_schema_list accepts either and the engine still lives.
+        unsafe { rime_api_call!(self.engine.api, free_schema_list, &mut self.raw) };
+    }
+}
+
+/// Direction of a candidate-page request.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum PageDirection {
+    Previous,
+    Next,
 }
 
 pub struct Session<'engine> {
@@ -386,6 +480,62 @@ impl<'engine> Session<'engine> {
             } else {
                 Ok(Status::from_rime(status, self.engine))
             }
+        }
+    }
+
+    /// Reads a per-session option. Unset options return `false`.
+    /// Returns an error if the option name contains an interior NUL byte.
+    pub fn option(&self, name: &str) -> Result<bool> {
+        let name = CString::new(name)?;
+        // SAFETY: the session is live, and the C string is valid for this call.
+        Ok(unsafe {
+            rime_api_call!(self.engine.api, get_option, self.session_id, name.as_ptr()) != 0
+        })
+    }
+
+    /// Sets a per-session option such as `ascii_mode` or a custom scheme switch.
+    /// Returns an error if the option name contains an interior NUL byte.
+    pub fn set_option(&self, name: &str, enabled: bool) -> Result<()> {
+        let name = CString::new(name)?;
+        // SAFETY: the session is live and the native setter reads the C string
+        // synchronously. Rust bool is translated to a C integer flag.
+        unsafe {
+            rime_api_call!(
+                self.engine.api,
+                set_option,
+                self.session_id,
+                name.as_ptr(),
+                c_int::from(enabled)
+            );
+        }
+        Ok(())
+    }
+
+    /// Discards the pending composition without committing it.
+    pub fn clear_composition(&self) {
+        // SAFETY: the session and engine remain live for the entire call.
+        unsafe { rime_api_call!(self.engine.api, clear_composition, self.session_id) };
+    }
+
+    /// Requests a candidate-page change. Returns whether librime moved the
+    /// highlight; at a list boundary it can move without advancing the page.
+    pub fn change_page(&self, direction: PageDirection) -> bool {
+        let backward = c_int::from(direction == PageDirection::Previous);
+        // SAFETY: the session is live and backward is a C integer flag.
+        unsafe { rime_api_call!(self.engine.api, change_page, self.session_id, backward) != 0 }
+    }
+
+    /// Moves the highlight using a zero-based index on the displayed page,
+    /// without selecting or committing a candidate. Returns whether it moved.
+    pub fn highlight_candidate_on_current_page(&self, index: usize) -> bool {
+        // SAFETY: the session is live; librime checks the page-relative index.
+        unsafe {
+            rime_api_call!(
+                self.engine.api,
+                highlight_candidate_on_current_page,
+                self.session_id,
+                index
+            ) != 0
         }
     }
 

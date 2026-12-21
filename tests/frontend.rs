@@ -1,0 +1,154 @@
+#[path = "support/native_logs.rs"]
+mod native_logs;
+
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rime_api::{DeployResult, Engine, PageDirection, Schema, Traits, errors::Error};
+
+const DEFAULT_CONFIG: &str = r#"config_version: "1.0"
+schema_list:
+  - schema: frontend_test
+menu:
+  page_size: 3
+"#;
+
+const SCHEMA: &str = r#"schema:
+  schema_id: frontend_test
+  name: Frontend Test
+  version: "1.0"
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [Local, ASCII]
+engine:
+  processors: [ascii_composer, speller, selector, navigator, express_editor]
+  segmentors: [ascii_segmentor, abc_segmentor, fallback_segmentor]
+  translators: [table_translator]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " "
+translator:
+  dictionary: frontend_test
+  enable_user_dict: false
+"#;
+
+const DICTIONARY: &str = "---
+name: frontend_test
+version: '1.0'
+sort: original
+...
+\u{7532}\ta
+\u{4e59}\ta
+\u{4e19}\ta
+\u{4e01}\ta
+\u{620a}\ta
+\u{5df1}\ta
+\u{5e9a}\ta
+\u{8f9b}\ta
+";
+
+struct TempRoot(PathBuf);
+
+impl TempRoot {
+    fn create() -> io::Result<Self> {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rime-api-frontend-{}-{timestamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(shared.join("frontend_test.schema.yaml"), SCHEMA)?;
+    fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
+
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().expect("UTF-8 test path"))?
+        .set_user_data_dir(user.to_str().expect("UTF-8 test path"))?
+        .set_modules(&["default"])?;
+    let mut engine = Engine::new(traits)?;
+    assert_eq!(engine.full_deploy_and_wait(), DeployResult::Success);
+    let schemas = engine.schemas()?;
+    let session = engine.create_session()?;
+    session.select_schema(&schemas[0].id)?;
+    let second = engine.create_session()?;
+    second.select_schema(&schemas[0].id)?;
+    assert!(!session.option("ascii_mode")?);
+    session.set_option("ascii_mode", true)?;
+    assert!(session.option("ascii_mode")?);
+    assert!(!second.option("ascii_mode")?);
+    session.set_option("ascii_mode", false)?;
+    assert!(matches!(
+        session.set_option("bad\0name", true),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(matches!(
+        session.option("bad\0name"),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(!session.option("not_set")?);
+
+    assert!(!session.change_page(PageDirection::Next));
+    session.simulate_key_sequence("a")?;
+    assert_eq!(session.context().unwrap().menu().page_no, 0);
+    assert!(session.highlight_candidate_on_current_page(1));
+    assert_eq!(
+        session
+            .context()
+            .unwrap()
+            .menu()
+            .highlighted_candidate_index,
+        1
+    );
+    assert!(session.take_commit().is_none());
+    assert!(!session.highlight_candidate_on_current_page(usize::MAX));
+
+    assert!(session.change_page(PageDirection::Next));
+    assert_eq!(session.context().unwrap().menu().page_no, 1);
+    assert!(session.change_page(PageDirection::Previous));
+    assert_eq!(session.context().unwrap().menu().page_no, 0);
+
+    session.clear_composition();
+    assert!(!session.status()?.is_composing);
+    assert!(session.take_commit().is_none());
+    session.simulate_key_sequence("a")?;
+    assert!(session.select_candidate_on_current_page(0));
+    assert!(!session.take_commit().unwrap().text().is_empty());
+
+    second.close()?;
+    session.close()?;
+    drop(engine);
+    assert_eq!(
+        schemas,
+        [Schema {
+            id: "frontend_test".into(),
+            name: "Frontend Test".into()
+        }]
+    );
+    Ok(())
+}

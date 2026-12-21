@@ -35,6 +35,12 @@ native engine is borrowed for valid UTF-8 and decoded with replacement for
 invalid bytes; preedit instead returns no text if the bytes cannot be decoded,
 so its byte offsets are never applied to a lossy replacement string.
 
+The frontend API provides `Engine::schemas()` (owned schema IDs and names)
+and per-session `option()`, `set_option()`, `clear_composition()`,
+`change_page(PageDirection::Next/Previous)`, and
+`highlight_candidate_on_current_page()`. Candidate indices are zero-based
+within the displayed page. Highlighting does not commit a candidate.
+
 On Windows, a fresh build stages the SDK DLLs next to the example executable.
 If distributing the executable separately, include its matching runtime DLLs.
 
