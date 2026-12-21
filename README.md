@@ -37,7 +37,7 @@ so its byte offsets are never applied to a lossy replacement string.
 
 The frontend API provides `Engine::schemas()` (owned schema IDs and names)
 and per-session `option()`, `set_option()`, `clear_composition()`,
-`change_page(PageDirection::Next/Previous)`, and
+`move_highlight_by_page(PageDirection::Next/Previous)`, and
 `highlight_candidate_on_current_page()`. Candidate indices are zero-based
 within the displayed page. Highlighting does not commit a candidate.
 

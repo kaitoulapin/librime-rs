@@ -153,9 +153,11 @@ impl<'engine> Session<'engine> {
         unsafe { rime_api_call!(self.engine.api(), clear_composition, self.session_id) };
     }
 
-    /// Requests a candidate-page change. Returns whether librime moved the
-    /// highlight; at a list boundary it can move without advancing the page.
-    pub fn change_page(&self, direction: PageDirection) -> bool {
+    /// Moves the candidate highlight in the requested page direction.
+    ///
+    /// Returns true if the highlight moved, even if the page number stayed
+    /// the same. At a list boundary, movement may stop within the current page.
+    pub fn move_highlight_by_page(&self, direction: PageDirection) -> bool {
         let backward = c_int::from(direction == PageDirection::Previous);
         // SAFETY: the session is live and backward is a C integer flag.
         unsafe { rime_api_call!(self.engine.api(), change_page, self.session_id, backward) != 0 }

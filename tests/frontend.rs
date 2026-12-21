@@ -114,7 +114,7 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     ));
     assert!(!session.option("not_set")?);
 
-    assert!(!session.change_page(PageDirection::Next));
+    assert!(!session.move_highlight_by_page(PageDirection::Next));
     session.simulate_key_sequence("a")?;
     assert_eq!(session.context().unwrap().menu().page_no, 0);
     assert!(session.highlight_candidate_on_current_page(1));
@@ -129,9 +129,9 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     assert!(session.take_commit().is_none());
     assert!(!session.highlight_candidate_on_current_page(usize::MAX));
 
-    assert!(session.change_page(PageDirection::Next));
+    assert!(session.move_highlight_by_page(PageDirection::Next));
     assert_eq!(session.context().unwrap().menu().page_no, 1);
-    assert!(session.change_page(PageDirection::Previous));
+    assert!(session.move_highlight_by_page(PageDirection::Previous));
     assert_eq!(session.context().unwrap().menu().page_no, 0);
 
     session.clear_composition();
