@@ -1,13 +1,13 @@
 use std::ffi::{CStr, CString};
 use std::fmt::{Debug, Formatter};
 use std::os::raw::{c_char, c_int, c_void};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use librime_sys::{
-    rime_get_api, rime_struct, RimeApi, RimeCommit, RimeContext, RimeKeyCode, RimeModifier,
-    RimeSessionId, RimeStatus,
+    RimeApi, RimeCommit, RimeContext, RimeKeyCode, RimeModifier, RimeSessionId, RimeStatus,
+    rime_get_api, rime_struct,
 };
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -19,19 +19,19 @@ pub mod errors;
 static ENGINE: Mutex<()> = Mutex::new(());
 
 macro_rules! rime_api_call {
-    ($f:ident $(, $arg:expr)* $(,)?) => {
+    ($f:ident $(, $arg:expr_2021)* $(,)?) => {
         (*rime_get_api()).$f.expect(concat!("missing librime API: ", stringify!($f)))($($arg),*)
     };
 }
 
 macro_rules! new_c_string {
-    ($x:expr) => {
+    ($x:expr_2021) => {
         std::ffi::CString::new($x).expect("CString creation failed")
     };
 }
 
 macro_rules! mutex_lock {
-    ($e:expr) => {
+    ($e:expr_2021) => {
         $e.lock().unwrap_or_else(|error| error.into_inner())
     };
 }
