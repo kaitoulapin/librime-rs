@@ -16,9 +16,23 @@ Type a key sequence, then `:select` to select the first candidate, or
 
 `Engine` owns process-wide initialization and finalization. Sessions borrow
 the engine and release their native handles on drop; objects returned by Rime
-also retain that borrow. Create at most one engine at a time. Notification
-callbacks can run on Rime's maintenance thread; keep the callbacks short and
-do not call back into the engine from them.
+also retain that borrow. Create at most one engine at a time, and do not mix
+its lifecycle with calls into the raw sys crate. `Session::take_commit()`
+reads and clears previously committed text; `commit_composition()` requests
+an actual commit.
+
+Call `Engine::take_notifications()` after native operations or from the event
+loop. Notifications contain owned strings and an optional session ID. No
+application callback runs while librime holds its lock. The queue retains the
+latest 256 events and reports how many older ones were discarded.
+
+Leave `Traits::set_modules` unset to load the native defaults. Calling it
+replaces, rather than extends, the list; explicit lists normally include the
+`default` module group. Unknown names are reported at engine initialization.
+String setters return an error for interior NUL bytes. Text returned by the
+native engine is borrowed for valid UTF-8 and decoded with replacement for
+invalid bytes; preedit instead returns no text if the bytes cannot be decoded,
+so its byte offsets are never applied to a lossy replacement string.
 
 On Windows, a fresh build stages the SDK DLLs next to the example executable.
 If distributing the executable separately, include its matching runtime DLLs.

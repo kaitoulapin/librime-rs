@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum Error {
     EngineAlreadyRunning,
     IncompatibleApi,
+    MissingApi(&'static str),
+    UnknownModule(String),
     ProcessKey,
     CloseSession,
     SessionNotExists,
