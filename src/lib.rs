@@ -203,13 +203,18 @@ impl Engine {
             }
             let api = &*api;
             validate_api(api)?;
-            // Setup registers built-in modules on platforms without constructors.
-            rime_api_call!(api, setup, &mut traits.inner);
-            for module in &traits.modules {
-                if rime_api_call!(api, find_module, module.as_ptr()).is_null() {
-                    return Err(Error::UnknownModule(module.to_string_lossy().into_owned()));
+            if !traits.modules.is_empty() {
+                // Register built-ins without applying paths or logging settings.
+                // Some builds do this registration from setup, not at load time.
+                rime_api_call!(api, setup, null_mut());
+                for module in &traits.modules {
+                    if rime_api_call!(api, find_module, module.as_ptr()).is_null() {
+                        return Err(Error::UnknownModule(module.to_string_lossy().into_owned()));
+                    }
                 }
             }
+            // Validation succeeded; only now apply the caller's configuration.
+            rime_api_call!(api, setup, &mut traits.inner);
             rime_api_call!(api, initialize, &mut traits.inner);
             rime_api_call!(
                 api,
@@ -828,12 +833,46 @@ mod tests {
     }
 
     #[test]
-    fn unknown_module_is_reported_at_initialization() {
-        let mut traits = Traits::new();
-        traits
-            .set_modules(&["__rime_api_missing_test_module__"])
+    fn unknown_module_does_not_leave_paths_for_the_next_engine() {
+        fn paths(engine: &Engine) -> (Vec<u8>, Vec<u8>) {
+            fn read_path(get: unsafe extern "C" fn(*mut c_char, usize)) -> Vec<u8> {
+                let mut buf = [0 as c_char; 1024];
+                // SAFETY: the getter receives a writable buffer of the supplied
+                // size, with one extra zero byte reserved to terminate the string.
+                unsafe { get(buf.as_mut_ptr(), buf.len() - 1) };
+                // SAFETY: the buffer is initialized and the final zero was not
+                // writable by the getter under its output-buffer contract.
+                unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes().to_vec()
+            }
+
+            (
+                read_path(engine.api.get_shared_data_dir_s.unwrap()),
+                read_path(engine.api.get_user_data_dir_s.unwrap()),
+            )
+        }
+
+        let expected = {
+            let engine = Engine::new(Traits::new()).unwrap();
+            paths(&engine)
+        };
+
+        let mut rejected = Traits::new();
+        rejected
+            .set_shared_data_dir("__rime_api_rejected_shared__")
+            .unwrap()
+            .set_user_data_dir("__rime_api_rejected_user__")
+            .unwrap()
+            .set_modules(&["default", "__rime_api_missing_test_module__"])
             .unwrap();
-        assert!(matches!(Engine::new(traits), Err(Error::UnknownModule(_))));
+        assert!(matches!(
+            Engine::new(rejected),
+            Err(Error::UnknownModule(_))
+        ));
+
+        let mut retry = Traits::new();
+        retry.set_modules(&["default"]).unwrap();
+        let engine = Engine::new(retry).unwrap();
+        assert_eq!(paths(&engine), expected);
     }
 
     #[test]
