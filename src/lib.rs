@@ -438,8 +438,10 @@ pub struct KeyEvent {
 impl KeyEvent {
     pub fn new(key_code: RimeKeyCode, modifiers: RimeModifier) -> Self {
         Self {
-            key_code,
-            modifiers,
+            // bindgen can use signed or unsigned C enum aliases depending on
+            // the target. Preserve their bits for process_key's signed C ints.
+            key_code: i32::from_ne_bytes(key_code.to_ne_bytes()),
+            modifiers: i32::from_ne_bytes(modifiers.to_ne_bytes()),
         }
     }
 }
