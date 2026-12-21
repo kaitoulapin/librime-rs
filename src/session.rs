@@ -267,6 +267,18 @@ impl<'engine> Session<'engine> {
         }
     }
 
+    /// Selects a candidate by its zero-based index in the full candidate list.
+    ///
+    /// The index is relative to the current list, not the visible page. If
+    /// input changes after reading candidates, refresh the list before using
+    /// its indices. Returns whether librime accepted the selection; use
+    /// [`Self::take_commit`] to check for committed text separately.
+    pub fn select_candidate(&self, index: usize) -> bool {
+        // SAFETY: the engine remains live, and librime validates the opaque
+        // session ID and candidate index. The native slot accepts size_t.
+        unsafe { rime_api_call!(self.engine.api(), select_candidate, self.session_id, index) != 0 }
+    }
+
     /// Select a zero-based candidate on the displayed page.
     pub fn select_candidate_on_current_page(&self, index: usize) -> bool {
         // SAFETY: the session is live, and librime handles the numeric index.

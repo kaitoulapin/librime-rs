@@ -40,6 +40,7 @@ fn validate_api(api: &RimeApi) -> Result<()> {
         free_commit,
         get_status,
         free_status,
+        select_candidate,
         select_candidate_on_current_page,
         commit_composition,
         simulate_key_sequence,

@@ -46,6 +46,7 @@ and per-session `option()`, `set_option()`, `clear_composition()`,
 within the displayed page. Highlighting does not commit a candidate.
 Use `Session::candidates(start, limit)` to read owned candidates by
 full-list index, without moving the displayed page or the highlight.
+Use `Session::select_candidate(index)` to select by that same full-list index.
 
 Use `Session::input_state()` to read an owned raw-input snapshot, distinct
 from the rendered preedit. `set_input()` moves the caret to the end;

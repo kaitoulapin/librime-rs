@@ -237,3 +237,31 @@ fn candidate_ranges_are_independent_of_menu_and_session() -> Result<(), Box<dyn 
     assert!(!tail[0].text.is_empty());
     Ok(())
 }
+
+#[test]
+fn candidate_can_be_selected_from_outside_the_visible_page()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
+    let session = engine.create_session()?;
+    session.select_schema("frontend_test")?;
+    session.simulate_key_sequence("a")?;
+
+    let context = session.context().expect("active composition");
+    assert_eq!(context.menu().page_no, 0);
+    assert_eq!(context.menu().candidates.len(), 3);
+    drop(context);
+
+    let index = 6;
+    let candidates = session.candidates(index, 1)?;
+    assert_eq!(candidates.len(), 1);
+    assert!(!session.select_candidate(8));
+    assert!(session.take_commit().is_none());
+
+    assert!(session.select_candidate(index));
+    assert_eq!(
+        session.take_commit().expect("committed selection").text(),
+        candidates[0].text
+    );
+    Ok(())
+}
