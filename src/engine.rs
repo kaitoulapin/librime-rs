@@ -228,6 +228,17 @@ impl Engine {
         self.api
     }
 
+    pub(crate) fn has_dictionary_module(&self) -> bool {
+        // A null list uses librime's defaults. An explicit empty list has a
+        // sentinel pointer and deliberately loads no built-in modules.
+        self._traits.module_ptrs.is_empty()
+            || self
+                ._traits
+                .modules
+                .iter()
+                .any(|module| matches!(module.as_bytes(), b"default" | b"dict" | b"deployer"))
+    }
+
     /// Returns the selectable schemes from the deployed configuration.
     ///
     /// An absent or empty native schema list yields an empty vector. Each

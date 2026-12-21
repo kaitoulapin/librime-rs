@@ -11,6 +11,14 @@ pub enum Error {
     MissingApi(&'static str),
     #[error("unknown Rime module: {0}")]
     UnknownModule(String),
+    #[error("the native librime levers API is unavailable or too small for dictionary enumeration")]
+    IncompatibleLeversApi,
+    #[error(
+        "listing Rime user dictionaries requires the dict module; include \"default\", \"dict\", or \"deployer\" in Traits::set_modules"
+    )]
+    MissingDictionaryModule,
+    #[error("librime returned a user dictionary name that is not valid UTF-8: {0}")]
+    InvalidUserDictionaryName(#[source] std::str::Utf8Error),
     #[error("failed to process a Rime key event")]
     ProcessKey,
     #[error("failed to close the Rime session")]

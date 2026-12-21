@@ -94,6 +94,53 @@ fn deployed_fixture() -> Result<(TempRoot, Engine), Box<dyn std::error::Error>> 
 }
 
 #[test]
+fn user_dictionaries_lists_owned_names_from_the_user_directory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().expect("UTF-8 test path"))?
+        .set_user_data_dir(user.to_str().expect("UTF-8 test path"))?;
+    let engine = Engine::new(traits)?;
+    assert!(engine.user_dictionaries()?.is_empty());
+
+    // Native enumeration recognizes the backend's filename suffix without
+    // opening the database, so no deployment or LevelDB fixture is needed.
+    fs::create_dir(user.join("alpha.userdb"))?;
+    fs::create_dir(user.join("詞典.userdb"))?;
+    fs::write(user.join("unrelated.yaml"), "")?;
+    let mut names = engine.user_dictionaries()?;
+    drop(engine);
+    names.sort_unstable();
+    assert_eq!(names, ["alpha", "詞典"]);
+    Ok(())
+}
+
+#[test]
+fn user_dictionaries_rejects_an_engine_without_dictionary_support()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let path = root.0.to_str().expect("UTF-8 test path");
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(path)?
+        .set_user_data_dir(path)?
+        .set_modules(&[])?;
+    let engine = Engine::new(traits)?;
+    assert!(matches!(
+        engine.user_dictionaries(),
+        Err(Error::MissingDictionaryModule)
+    ));
+    Ok(())
+}
+
+#[test]
 fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn std::error::Error>>
 {
     let _logs = native_logs::NativeLogCapture::start();

@@ -44,6 +44,7 @@ mod candidates;
 mod engine;
 pub mod errors;
 mod ffi;
+mod levers;
 mod notification;
 mod session;
 mod snapshot;
