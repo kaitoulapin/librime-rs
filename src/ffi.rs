@@ -1,0 +1,48 @@
+use std::borrow::Cow;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
+macro_rules! rime_api_call {
+    ($api:expr, $f:ident $(, $arg:expr)* $(,)?) => {
+        $api.$f.expect(concat!("validated librime API: ", stringify!($f)))($($arg),*)
+    };
+}
+
+pub(crate) use rime_api_call;
+
+// SAFETY: ptr must be null or point to a NUL-terminated string readable and
+// immutable for the borrow of owner.
+pub(crate) unsafe fn native_cstr(_owner: &impl Sized, ptr: *const c_char) -> Option<&CStr> {
+    if ptr.is_null() {
+        None
+    } else {
+        // SAFETY: the caller guarantees a readable terminated string for the
+        // owner's borrow, and the null case was handled above.
+        Some(unsafe { CStr::from_ptr(ptr) })
+    }
+}
+
+// SAFETY: same requirements as native_cstr.
+pub(crate) unsafe fn native_text(owner: &impl Sized, ptr: *const c_char) -> Option<Cow<'_, str>> {
+    // SAFETY: this helper requires exactly the same contract as native_cstr.
+    unsafe { native_cstr(owner, ptr) }.map(CStr::to_string_lossy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_text_handles_null_and_invalid_utf8() {
+        let text = c"invalid: \xff";
+        // SAFETY: the C string outlives the result, and null is explicitly permitted.
+        let (decoded, absent) = unsafe {
+            (
+                native_text(&text, text.as_ptr()),
+                native_text(&text, std::ptr::null()),
+            )
+        };
+        assert_eq!(decoded.unwrap(), "invalid: \u{fffd}");
+        assert!(absent.is_none());
+    }
+}

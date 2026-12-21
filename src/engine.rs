@@ -1,0 +1,407 @@
+use std::ffi::CString;
+use std::fmt::{Debug, Formatter};
+use std::os::raw::{c_char, c_int};
+use std::ptr::null_mut;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+
+use librime_sys::{RimeApi, RimeSchemaList, RimeSchemaListItem, rime_get_api, rime_struct};
+#[cfg(feature = "serde")]
+use serde::Serialize;
+
+use crate::errors::{Error, Result};
+use crate::ffi::{native_cstr, native_text, rime_api_call};
+use crate::notification::{DeployResult, NotificationState, Notifications};
+
+static ENGINE: Mutex<()> = Mutex::new(());
+
+fn validate_api(api: &RimeApi) -> Result<()> {
+    macro_rules! require {
+        ($($field:ident),+ $(,)?) => {
+            $(if api.$field.is_none() {
+                return Err(Error::MissingApi(stringify!($field)));
+            })+
+        };
+    }
+    require!(
+        setup,
+        initialize,
+        finalize,
+        set_notification_handler,
+        start_maintenance,
+        join_maintenance_thread,
+        create_session,
+        find_session,
+        destroy_session,
+        select_schema,
+        process_key,
+        get_context,
+        free_context,
+        get_commit,
+        free_commit,
+        get_status,
+        free_status,
+        select_candidate_on_current_page,
+        commit_composition,
+        simulate_key_sequence,
+        find_module,
+        get_schema_list,
+        free_schema_list,
+        get_option,
+        set_option,
+        clear_composition,
+        change_page,
+        highlight_candidate_on_current_page,
+    );
+    Ok(())
+}
+
+pub struct Traits {
+    inner: librime_sys::RimeTraits,
+    resources: Vec<(&'static str, CString)>,
+    modules: Vec<CString>,
+    module_ptrs: Vec<*const c_char>,
+}
+
+impl Debug for Traits {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        for (i, x) in self.resources.iter().enumerate() {
+            let value = x.1.to_string_lossy();
+            write!(f, "{}: {}", x.0, value)?;
+            if i != self.resources.len() - 1 {
+                writeln!(f)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+macro_rules! setter_fn_impl {
+    ($field_name:ident, $fn_name:ident) => {
+        impl Traits {
+            // TODO: support `Path`
+            pub fn $fn_name(&mut self, value: &str) -> Result<&mut Self> {
+                let value = CString::new(value)?;
+                let key = stringify!($field_name);
+                self.inner.$field_name = value.as_ptr();
+                if let Some((_, previous)) = self.resources.iter_mut().find(|(tag, _)| *tag == key)
+                {
+                    *previous = value;
+                } else {
+                    self.resources.push((key, value));
+                }
+                Ok(self)
+            }
+        }
+    };
+}
+
+setter_fn_impl!(shared_data_dir, set_shared_data_dir);
+setter_fn_impl!(user_data_dir, set_user_data_dir);
+setter_fn_impl!(distribution_name, set_distribution_name);
+setter_fn_impl!(distribution_code_name, set_distribution_code_name);
+setter_fn_impl!(distribution_version, set_distribution_version);
+setter_fn_impl!(app_name, set_app_name);
+setter_fn_impl!(log_dir, set_log_dir);
+setter_fn_impl!(prebuilt_data_dir, set_prebuilt_data_dir);
+setter_fn_impl!(staging_dir, set_staging_dir);
+
+impl Traits {
+    pub fn new() -> Self {
+        rime_struct!(rime_traits: librime_sys::RimeTraits);
+        Self {
+            inner: rime_traits,
+            resources: Vec::new(),
+            modules: Vec::new(),
+            module_ptrs: Vec::new(),
+        }
+    }
+
+    pub fn set_min_log_level(&mut self, level: u8) -> &mut Self {
+        self.inner.min_log_level = level as c_int;
+        self
+    }
+
+    /// Replaces the native default module list. Omit this call to use the defaults.
+    /// An empty list loads no startup modules; include `"default"` to load the
+    /// core modules when specifying a custom list. Unknown names are rejected by
+    /// [Engine::new].
+    pub fn set_modules(&mut self, modules: &[&str]) -> Result<&mut Self> {
+        let names = modules
+            .iter()
+            .map(|name| CString::new(*name))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let pointers = names
+            .iter()
+            .map(|name| name.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect::<Vec<_>>();
+        self.modules = names;
+        self.module_ptrs = pointers;
+        self.inner.modules = self.module_ptrs.as_mut_ptr();
+        Ok(self)
+    }
+}
+
+impl Default for Traits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Owns librime's process-wide engine. Sessions and their results cannot outlive it.
+///
+/// ```compile_fail
+/// fn bad(engine: rime_api::Engine) {
+///     let session = engine.create_session().unwrap();
+///     drop(engine);
+///     drop(session);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct Engine {
+    api: &'static RimeApi,
+    notifications: Arc<NotificationState>,
+    _traits: Traits,
+    _exclusive: MutexGuard<'static, ()>,
+}
+
+impl Engine {
+    pub fn new(mut traits: Traits) -> Result<Self> {
+        let exclusive = match ENGINE.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Err(Error::EngineAlreadyRunning),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let notifications = Arc::new(NotificationState::default());
+        // SAFETY: the exclusive guard serializes engine access. The linked SDK
+        // supplies the API table; check its size and required slots before use.
+        // Traits and the notification context outlive native initialization.
+        let api = unsafe {
+            let api = rime_get_api();
+            // Read only the version field until the whole table is known to fit.
+            if api.is_null()
+                || std::ptr::addr_of!((*api).data_size).read()
+                    < (std::mem::size_of::<RimeApi>() - std::mem::size_of::<c_int>()) as c_int
+            {
+                return Err(Error::IncompatibleApi);
+            }
+            let api = &*api;
+            validate_api(api)?;
+            if !traits.modules.is_empty() {
+                // Register built-ins without applying paths or logging settings.
+                // Some builds do this registration from setup, not at load time.
+                rime_api_call!(api, setup, null_mut());
+                for module in &traits.modules {
+                    if rime_api_call!(api, find_module, module.as_ptr()).is_null() {
+                        return Err(Error::UnknownModule(module.to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            // Validation succeeded; only now apply the caller's configuration.
+            rime_api_call!(api, setup, &mut traits.inner);
+            rime_api_call!(api, initialize, &mut traits.inner);
+            rime_api_call!(
+                api,
+                set_notification_handler,
+                NotificationState::HANDLER,
+                Arc::as_ptr(&notifications).cast_mut().cast()
+            );
+            api
+        };
+        Ok(Self {
+            api,
+            notifications,
+            _traits: traits,
+            _exclusive: exclusive,
+        })
+    }
+
+    pub(crate) fn api(&self) -> &RimeApi {
+        self.api
+    }
+
+    /// Returns the selectable schemes from the deployed configuration.
+    ///
+    /// An absent or empty native schema list yields an empty vector. Each
+    /// entry owns its strings and can outlive this engine.
+    pub fn schemas(&self) -> Result<Vec<Schema>> {
+        let mut schemas = SchemaList {
+            engine: self,
+            raw: RimeSchemaList::default(),
+        };
+        // SAFETY: the engine is initialized; the guard owns a fresh writable
+        // output structure and will release any native allocation via Drop.
+        if unsafe { rime_api_call!(self.api, get_schema_list, &mut schemas.raw) } == 0 {
+            return Ok(Vec::new());
+        }
+        schemas.to_owned_schemas()
+    }
+
+    /// Drains queued notifications. Process these after the native call returns.
+    /// The queue keeps the latest 256 events and reports any discarded events.
+    pub fn take_notifications(&self) -> Notifications {
+        self.notifications.take_pending()
+    }
+
+    pub fn full_deploy_and_wait(&mut self) -> DeployResult {
+        self.notifications.reset_deploy_result();
+        // SAFETY: exclusive &mut self access keeps sessions and other calls
+        // from using the engine concurrently with maintenance.
+        if unsafe { rime_api_call!(self.api, start_maintenance, 1) } == 0 {
+            return DeployResult::Failure;
+        }
+        // SAFETY: this engine owns the maintenance worker just started above.
+        unsafe { rime_api_call!(self.api, join_maintenance_thread) };
+        self.notifications
+            .deploy_result()
+            .unwrap_or(DeployResult::Failure)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: sessions and snapshots cannot outlive the engine. Join the
+        // worker and unregister the callback while its context is still alive.
+        unsafe {
+            rime_api_call!(self.api, join_maintenance_thread);
+            rime_api_call!(self.api, set_notification_handler, None, null_mut());
+            rime_api_call!(self.api, finalize);
+        }
+    }
+}
+
+/// A selectable scheme in the engine's deployed configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Schema {
+    /// Identifier to pass to [crate::Session::select_schema].
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+}
+
+struct SchemaList<'engine> {
+    engine: &'engine Engine,
+    raw: RimeSchemaList,
+}
+
+impl SchemaList<'_> {
+    fn to_owned_schemas(&self) -> Result<Vec<Schema>> {
+        let len = self.raw.size;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        if self.raw.list.is_null()
+            || !self.raw.list.is_aligned()
+            || len > isize::MAX as usize / std::mem::size_of::<RimeSchemaListItem>()
+        {
+            return Err(Error::InvalidSchemaList);
+        }
+        // SAFETY: after a successful get_schema_list, the guard owns this
+        // initialized array until Drop. The slice stays within that borrow.
+        let entries = unsafe { std::slice::from_raw_parts(self.raw.list, len) };
+        entries
+            .iter()
+            .map(|entry| {
+                // SAFETY: each initialized entry owns NUL-terminated strings for
+                // the list's lifetime. Copy the contents before freeing the list.
+                let (id, name) = unsafe {
+                    (
+                        native_cstr(self, entry.schema_id),
+                        native_text(self, entry.name),
+                    )
+                };
+                let id = id
+                    .ok_or(Error::InvalidSchemaList)?
+                    .to_str()
+                    .map_err(Error::InvalidSchemaId)?;
+                let name = name.ok_or(Error::InvalidSchemaList)?;
+                Ok(Schema {
+                    id: id.to_owned(),
+                    name: name.into_owned(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Drop for SchemaList<'_> {
+    fn drop(&mut self) {
+        // SAFETY: self owns the native list or an empty zero-initialized list;
+        // free_schema_list accepts either and the engine still lives.
+        unsafe { rime_api_call!(self.engine.api, free_schema_list, &mut self.raw) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CStr;
+
+    use super::*;
+
+    #[test]
+    fn missing_api_is_reported_before_calling_native_functions() {
+        assert!(matches!(
+            validate_api(&RimeApi::default()),
+            Err(Error::MissingApi("setup"))
+        ));
+    }
+
+    #[test]
+    fn traits_replace_values_and_report_nul_errors() {
+        let mut traits = Traits::new();
+        traits.set_app_name("rime.first").unwrap();
+        traits.set_app_name("rime.second").unwrap();
+        assert!(matches!(
+            traits.set_app_name("a\0b"),
+            Err(Error::CStringNul(_))
+        ));
+        assert_eq!(traits.resources.len(), 1);
+        assert_eq!(traits.resources[0].1.as_c_str(), c"rime.second");
+        assert_eq!(traits.inner.app_name, traits.resources[0].1.as_ptr());
+    }
+
+    #[test]
+    fn unknown_module_does_not_leave_paths_for_the_next_engine() {
+        let _logs = crate::native_test_logs::NativeLogCapture::start();
+        fn paths(engine: &Engine) -> (Vec<u8>, Vec<u8>) {
+            fn read_path(get: unsafe extern "C" fn(*mut c_char, usize)) -> Vec<u8> {
+                let mut buf = [0 as c_char; 1024];
+                // SAFETY: the getter receives a writable buffer of the supplied
+                // size, with one extra zero byte reserved to terminate the string.
+                unsafe { get(buf.as_mut_ptr(), buf.len() - 1) };
+                // SAFETY: the buffer is initialized and the final zero was not
+                // writable by the getter under its output-buffer contract.
+                unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes().to_vec()
+            }
+
+            (
+                read_path(engine.api.get_shared_data_dir_s.unwrap()),
+                read_path(engine.api.get_user_data_dir_s.unwrap()),
+            )
+        }
+
+        let expected = {
+            let engine = Engine::new(Traits::new()).unwrap();
+            paths(&engine)
+        };
+
+        let mut rejected = Traits::new();
+        rejected
+            .set_shared_data_dir("__rime_api_rejected_shared__")
+            .unwrap()
+            .set_user_data_dir("__rime_api_rejected_user__")
+            .unwrap()
+            .set_modules(&["default", "__rime_api_missing_test_module__"])
+            .unwrap();
+        assert!(matches!(
+            Engine::new(rejected),
+            Err(Error::UnknownModule(_))
+        ));
+
+        let mut retry = Traits::new();
+        retry.set_modules(&["default"]).unwrap();
+        let engine = Engine::new(retry).unwrap();
+        assert_eq!(paths(&engine), expected);
+    }
+}
