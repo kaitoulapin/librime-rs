@@ -1,13 +1,16 @@
 [package]
-name = "rime-api"
-version = "0.12.2"
+name = "rime-api-xbuild"
+version = "0.13.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-description = "A wrapper for librime `rime_api.h`"
+description = "Safe Rust bindings to librime with prebuilt SDKs and source-build fallback"
 repository = "https://github.com/kaitoulapin/librime-rs"
-documentation = "https://github.com/kaitoulapin/librime-rs#readme"
+documentation = "https://docs.rs/rime-api-xbuild"
 categories = ["api-bindings"]
+
+[lib]
+name = "rime_api"
 
 [dependencies]
 librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.3" }

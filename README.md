@@ -1,8 +1,12 @@
-# rime-api: Xmake SDK edition
+# rime-api-xbuild
 
 A Rust wrapper around librime's C API, using the published
 `librime-sys-xbuild` 0.5.0-xbuild.3 crate for native SDK provisioning. The application does
 not need a vendored copy of the bindings.
+
+Install from crates.io with `cargo add rime-api-xbuild`. The Rust import path
+remains `rime_api`. This fork is not a drop-in replacement for upstream
+`rime-api` 0.12.2; see the changes in the [0.13.0 release notes](https://github.com/kaitoulapin/librime-rs/releases/tag/v0.13.0).
 
 ```sh
 cargo clippy --locked --all-targets --all-features -- -D warnings
