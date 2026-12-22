@@ -56,7 +56,7 @@ pub use deployer::Deployer;
 pub use engine::{Engine, Schema, Traits};
 pub use notification::{DeployResult, Notification, Notifications};
 pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session};
-pub use settings::{SchemaSelection, UserSettings};
+pub use settings::{SchemaDetails, SchemaSelection, SwitcherDetails, UserSettings};
 pub use snapshot::{Candidate, Commit, Composition, Context, Menu, Status};
 
 #[cfg(test)]

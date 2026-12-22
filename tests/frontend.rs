@@ -427,7 +427,10 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
     let user = root.0.join("user");
     fs::create_dir(&shared)?;
     fs::create_dir(&user)?;
-    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(
+        shared.join("default.yaml"),
+        format!("{DEFAULT_CONFIG}switcher:\n  hotkeys: [Control+grave, F4]\n"),
+    )?;
     fs::write(shared.join("frontend_test.schema.yaml"), SCHEMA)?;
     fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
     fs::write(
@@ -444,6 +447,26 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
     let config = user.join("build/weasel.yaml");
     assert!(fs::read_to_string(&config)?.contains("font_point: 12"));
     assert!(user.join("build/frontend_test.schema.yaml").is_file());
+
+    let details = deployer.switcher_details()?;
+    assert_eq!(details.enabled, ["frontend_test"]);
+    assert_eq!(details.hotkeys.as_deref(), Some("Control+grave, F4"));
+    assert_eq!(details.available.len(), 1);
+    assert_eq!(details.available[0].schema.id, "frontend_test");
+    assert_eq!(details.available[0].author, None);
+    assert_eq!(details.available[0].description, None);
+    fs::write(
+        shared.join("metadata.schema.yaml"),
+        "schema:\n  schema_id: metadata\n  name: Metadata\n  author: [First, Second]\n  description: 'Introduction'\n",
+    )?;
+    let details = deployer.switcher_details()?;
+    let metadata = details
+        .available
+        .iter()
+        .find(|item| item.schema.id == "metadata")
+        .unwrap();
+    assert_eq!(metadata.author.as_deref(), Some("First\nSecond"));
+    assert_eq!(metadata.description.as_deref(), Some("Introduction"));
 
     // A second command opens a fresh runtime and sees a newer source.
     drop(deployer);

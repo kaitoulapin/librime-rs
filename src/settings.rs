@@ -24,6 +24,28 @@ pub struct SchemaSelection {
     pub enabled: Vec<String>,
 }
 
+/// Metadata from an installed scheme's source configuration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemaDetails {
+    /// Identifier and display name.
+    pub schema: Schema,
+    /// Author text; librime separates multiple authors with newlines.
+    pub author: Option<String>,
+    /// Scheme introduction, including any original line breaks.
+    pub description: Option<String>,
+}
+
+/// A read-only snapshot of the installed schemes and switcher settings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherDetails {
+    /// Schemes discovered in the shared and user data directories.
+    pub available: Vec<SchemaDetails>,
+    /// Enabled scheme IDs in switcher order.
+    pub enabled: Vec<String>,
+    /// Display-formatted shortcuts, or None if no shortcuts are configured.
+    pub hotkeys: Option<String>,
+}
+
 /// Owns a loaded customization file while exclusively borrowing its deployer.
 ///
 /// Changes are only written by [Self::save]. Reading the configuration
@@ -39,8 +61,8 @@ pub struct UserSettings<'d> {
 // Read one slot, not a reference to the entire versioned ABI table.
 macro_rules! slot {
     ($api:expr, $slot:ident) => {{
-        // SAFETY: UserSettings::load checks the prefix containing every slot
-        // used by this module. The initialized Deployer outlives each call.
+        // SAFETY: The caller checks the prefix containing every slot
+        // it reads. The initialized Deployer outlives each call.
         unsafe { addr_of!((*$api).$slot).read() }
             .ok_or(Error::MissingApi(concat!("levers.", stringify!($slot))))?
     }};
@@ -57,6 +79,51 @@ impl Deployer {
             .map(|entry| entry.id)
             .collect();
         Ok(SchemaSelection { available, enabled })
+    }
+
+    /// Copies scheme metadata, enabled IDs and configured switcher shortcuts.
+    ///
+    /// This does not change settings. All returned strings are owned and remain
+    /// valid after the deployer is dropped.
+    pub fn switcher_details(&mut self) -> Result<SwitcherDetails> {
+        let api = levers_prefix(
+            self.settings_rime_api(),
+            offset_of!(RimeLeversApi, set_hotkeys),
+        )?;
+        let author = slot!(api, get_schema_author);
+        let description = slot!(api, get_schema_description);
+        let hotkeys = slot!(api, get_hotkeys);
+        let settings = UserSettings::load(self, "default", None)?;
+        let available = settings.read_schema_list(true, |entry| {
+            let schema = copy_schema(entry)?;
+            let info = entry.reserved.cast();
+            if entry.reserved.is_null() {
+                return Err(Error::InvalidSchemaList);
+            }
+            // SAFETY: available entries carry a SchemaInfo borrowed from the
+            // live switcher settings; copy the strings before dropping either.
+            let author = unsafe { copy_text(author(info)) }?;
+            // SAFETY: the same live SchemaInfo owns this optional string.
+            let description = unsafe { copy_text(description(info)) }?;
+            Ok(SchemaDetails {
+                schema,
+                author,
+                description,
+            })
+        })?;
+        let enabled = settings
+            .schema_list(false)?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        // SAFETY: the handle is the live switcher subtype, and the optional
+        // borrowed hotkey string is copied immediately.
+        let hotkeys = unsafe { copy_text(hotkeys(settings.raw.as_ptr().cast())) }?;
+        Ok(SwitcherDetails {
+            available,
+            enabled,
+            hotkeys,
+        })
     }
 
     /// Saves the exact enabled scheme list, in the supplied order.
@@ -167,6 +234,14 @@ impl<'d> UserSettings<'d> {
     }
 
     fn schema_list(&self, available: bool) -> Result<Vec<Schema>> {
+        self.read_schema_list(available, copy_schema)
+    }
+
+    fn read_schema_list<T>(
+        &self,
+        available: bool,
+        read: impl FnMut(&RimeSchemaListItem) -> Result<T>,
+    ) -> Result<Vec<T>> {
         let list = if available {
             slot!(self.api, get_available_schema_list)
         } else {
@@ -193,17 +268,7 @@ impl<'d> UserSettings<'d> {
         // SAFETY: the initialized list is readable for len entries while
         // result and the settings (which own the referenced strings) live.
         let entries = unsafe { std::slice::from_raw_parts(result.raw.list, len) };
-        entries
-            .iter()
-            .map(|entry| {
-                // SAFETY: the list's ID and optional name are NUL-terminated;
-                // copy both before releasing the settings and list.
-                let id = unsafe { copy_text(entry.schema_id) }?.ok_or(Error::InvalidSchemaList)?;
-                // SAFETY: selected entries may have no name; copy_text handles null.
-                let name = unsafe { copy_text(entry.name) }?.unwrap_or_default();
-                Ok(Schema { id, name })
-            })
-            .collect()
+        entries.iter().map(read).collect()
     }
 
     fn config(&self) -> Result<RimeConfig> {
@@ -326,6 +391,15 @@ impl Drop for ConfigIterator {
         // SAFETY: this guard is constructed only after a successful begin.
         unsafe { (self.end)(&raw mut self.raw) };
     }
+}
+
+fn copy_schema(entry: &RimeSchemaListItem) -> Result<Schema> {
+    // SAFETY: callers only pass entries borrowed from an initialized native
+    // list while its source settings live. Copy strings before returning.
+    let id = unsafe { copy_text(entry.schema_id) }?.ok_or(Error::InvalidSchemaList)?;
+    // SAFETY: selected entries may omit a name; copy_text handles null.
+    let name = unsafe { copy_text(entry.name) }?.unwrap_or_default();
+    Ok(Schema { id, name })
 }
 
 unsafe fn copy_text(ptr: *const c_char) -> Result<Option<String>> {
