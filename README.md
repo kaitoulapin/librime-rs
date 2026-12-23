@@ -9,7 +9,7 @@ cargo add rime-api-xbuild
 ```
 
 Import it as `rime_api`. Migrating from upstream `rime-api` 0.12.2?
-See the [0.13.0 release notes](https://github.com/kaitoulapin/librime-rs/releases/tag/v0.13.0).
+See the [0.13.0 release notes](https://github.com/rime-rs/librime-rs/releases/tag/v0.13.0).
 
 ## Try the demo
 
@@ -53,3 +53,9 @@ are not bundled.
 [Rust API reference]: https://docs.rs/rime-api-xbuild/latest/rime_api/
 [current page]: https://docs.rs/rime-api-xbuild/latest/rime_api/struct.Context.html#method.menu
 [range reads]: https://docs.rs/rime-api-xbuild/latest/rime_api/struct.Session.html#method.candidates
+
+## Acknowledgements
+
+This project is derived from [librime-rs](https://github.com/bczhc/librime-rs), originally written by [Zhai Can (bczhc)](https://github.com/bczhc).
+Thanks to the original author and all upstream contributors.
+The original MIT/Apache-2.0 licensing and copyright notices are retained.
