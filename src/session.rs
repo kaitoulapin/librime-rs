@@ -3,6 +3,8 @@ use std::ffi::{CStr, CString};
 use librime_sys::{RimeKeyCode, RimeModifier};
 
 /// Pointer-sized opaque session identity. Zero is never a valid session.
+/// Rust-owned runtimes issue non-reused logical IDs, not native addresses.
+/// An adapter constructed from a foreign API table uses the host's native IDs.
 pub type SessionId = librime_sys::RimeSessionId;
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -73,8 +75,13 @@ impl<'engine> Session<'engine> {
         self.engine
     }
 
+    /// Returns the opaque identity for this session and its notifications.
     pub fn id(&self) -> SessionId {
         self.session_id
+    }
+
+    pub(crate) fn native_id(&self) -> SessionId {
+        self.engine.runtime_ref().native_id(self.session_id)
     }
 
     /// Returns whether librime still recognizes this session.
@@ -113,7 +120,7 @@ impl<'engine> Session<'engine> {
         // SAFETY: the label is borrowed from the active schema and copied
         // immediately, before any further native call or schema mutation.
         Ok(unsafe {
-            crate::ffi::native_text(self, get(self.session_id, option.as_ptr(), enabled.into()))
+            crate::ffi::native_text(self, get(self.native_id(), option.as_ptr(), enabled.into()))
                 .map(|label| label.into_owned())
         })
     }
@@ -173,7 +180,7 @@ impl<'engine> Session<'engine> {
         let text = self.copy_raw_input()?;
         // SAFETY: the engine remains live, and librime checks the session ID.
         let caret_byte_offset =
-            unsafe { rime_api_call!(self.engine.api(), get_caret_pos, self.session_id) };
+            unsafe { rime_api_call!(self.engine.api(), get_caret_pos, self.native_id()) };
         validate_caret_offset(&text, caret_byte_offset)?;
         Ok(InputState {
             text,
@@ -190,8 +197,14 @@ impl<'engine> Session<'engine> {
         let text = CString::new(text)?;
         // SAFETY: the engine remains live. Librime copies the C string during
         // the call, while the CString is still owned here.
-        if unsafe { rime_api_call!(self.engine.api(), set_input, self.session_id, text.as_ptr()) }
-            == 0
+        if unsafe {
+            rime_api_call!(
+                self.engine.api(),
+                set_input,
+                self.native_id(),
+                text.as_ptr()
+            )
+        } == 0
         {
             return Err(Error::SetInput);
         }
@@ -209,7 +222,7 @@ impl<'engine> Session<'engine> {
         validate_caret_offset(&text, offset)?;
         // SAFETY: the engine remains live, and the offset was checked against
         // this session's current input. No native call intervenes after the read.
-        unsafe { rime_api_call!(self.engine.api(), set_caret_pos, self.session_id, offset) };
+        unsafe { rime_api_call!(self.engine.api(), set_caret_pos, self.native_id(), offset) };
         Ok(())
     }
 
@@ -218,7 +231,7 @@ impl<'engine> Session<'engine> {
         // NUL-terminated pointer to the session's live input buffer. Decode and
         // copy it before any other native call; no borrowed reference escapes.
         unsafe {
-            let ptr = rime_api_call!(self.engine.api(), get_input, self.session_id);
+            let ptr = rime_api_call!(self.engine.api(), get_input, self.native_id());
             if ptr.is_null() {
                 return Err(Error::GetInput);
             }
@@ -266,7 +279,7 @@ impl<'engine> Session<'engine> {
     pub fn select_candidate(&self, index: usize) -> bool {
         // SAFETY: the engine remains live, and librime validates the opaque
         // session ID and candidate index. The native slot accepts size_t.
-        unsafe { rime_api_call!(self.engine.api(), select_candidate, self.session_id, index) != 0 }
+        unsafe { rime_api_call!(self.engine.api(), select_candidate, self.native_id(), index) != 0 }
     }
 
     /// Select a zero-based candidate on the displayed page.
@@ -293,7 +306,7 @@ impl<'engine> Session<'engine> {
             if rime_api_call!(
                 self.engine.api(),
                 simulate_key_sequence,
-                self.session_id,
+                self.native_id(),
                 key_sequence.as_ptr()
             ) != 0
             {

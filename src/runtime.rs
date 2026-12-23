@@ -8,7 +8,10 @@ use crate::{KeyEvent, KeyStatus, PageDirection, SessionId};
 use librime_sys::RimeApi;
 use std::marker::PhantomData;
 
-/// Borrows a librime runtime initialized and managed by an external host.
+mod sessions;
+pub(crate) use sessions::SessionPool;
+
+/// Borrows a live librime runtime without transferring its ownership.
 ///
 /// Obtain this borrow from [crate::EngineRuntime::runtime_ref], or use
 /// [crate::Engine] directly for ordinary applications. Engine manages the
@@ -16,6 +19,7 @@ use std::marker::PhantomData;
 #[derive(Clone, Copy)]
 pub struct RuntimeRef<'a> {
     api: &'a RimeApi,
+    sessions: Option<&'a SessionPool>,
     _thread_bound: PhantomData<*mut ()>,
 }
 
@@ -30,6 +34,21 @@ impl<'a> RuntimeRef<'a> {
         self.api
     }
 
+    pub(crate) fn owned(api: &'a RimeApi, sessions: &'a SessionPool) -> Self {
+        Self {
+            api,
+            sessions: Some(sessions),
+            _thread_bound: PhantomData,
+        }
+    }
+
+    // A runtime-managed identity is not a librime address. Invalid identities
+    // become the native invalid-session sentinel, never an arbitrary pointer.
+    #[inline]
+    pub(crate) fn native_id(self, id: SessionId) -> SessionId {
+        self.sessions.map_or(id, |sessions| sessions.native_id(id))
+    }
+
     /// Creates a non-owning adapter for an existing native runtime.
     ///
     /// # Safety
@@ -37,10 +56,12 @@ impl<'a> RuntimeRef<'a> {
     /// librime runtime alive until every derived handle and snapshot is dropped.
     /// Calls must be serialized with all other host access, including
     /// maintenance and finalization. This adapter does not initialize or
-    /// finalize the process-wide runtime.
+    /// finalize the process-wide runtime. External hosts own their native
+    /// session identities and must prevent use after destruction or address reuse.
     pub unsafe fn from_api(api: &'a RimeApi) -> Self {
         Self {
             api,
+            sessions: None,
             _thread_bound: PhantomData,
         }
     }
@@ -100,12 +121,18 @@ impl<'a> RuntimeRef<'a> {
         Ok(unsafe { Self::from_api(api) })
     }
 
-    /// Creates a session whose numeric identity is managed by the caller.
+    /// Creates a session owned by the running runtime.
     ///
-    /// The host must close it with [Self::destroy_session] or stop its runtime.
+    /// A Rust-owned runtime returns a process-unique logical ID, never a
+    /// native address. Dropping or stopping the runtime releases all sessions.
+    /// Call [Self::destroy_session] to release one early. The unsafe foreign
+    /// adapter instead uses the host's native IDs and ownership contract.
     /// For ordinary applications prefer [crate::Engine::create_session].
     #[inline]
     pub fn create_session_id(self) -> Result<SessionId> {
+        if let Some(sessions) = self.sessions {
+            return sessions.create(self.api());
+        }
         let create = self
             .api()
             .create_session
@@ -119,6 +146,14 @@ impl<'a> RuntimeRef<'a> {
         }
     }
 
+    /// Checks whether this Rust-owned runtime still tracks the identity,
+    /// without touching the native inactivity timer. Returns None when
+    /// borrowing a foreign host. A tracked ID may still have expired
+    /// natively; use [Self::find_session] for an authoritative check.
+    pub fn tracks_session(self, id: SessionId) -> Option<bool> {
+        self.sessions.map(|pool| pool.native_id(id) != 0)
+    }
+
     /// Returns whether the session is still recognized. A successful lookup
     /// also refreshes its inactivity timer in librime.
     #[inline]
@@ -128,12 +163,26 @@ impl<'a> RuntimeRef<'a> {
             .find_session
             .ok_or(Error::MissingApi("find_session"))?;
         // SAFETY: librime validates the supplied opaque session ID.
-        Ok(unsafe { find(id) } != 0)
+        let found = unsafe { find(self.native_id(id)) } != 0;
+        if !found
+            && let Some(sessions) = self.sessions
+            && let Some(maintenance) = self.api().is_maintenance_mode
+        {
+            // SAFETY: the borrowed runtime is live. Native find can also
+            // return false during maintenance, without destroying the session.
+            if unsafe { maintenance() } == 0 {
+                sessions.retire_expired(id);
+            }
+        }
+        Ok(found)
     }
 
-    /// Closes the caller-managed session; false means librime did not close it.
+    /// Releases a session early; false means librime did not close it.
     #[inline]
     pub fn destroy_session(self, id: SessionId) -> Result<bool> {
+        if let Some(sessions) = self.sessions {
+            return Ok(sessions.destroy(id));
+        }
         let destroy = self
             .api()
             .destroy_session
@@ -150,7 +199,7 @@ impl<'a> RuntimeRef<'a> {
             .select_schema
             .ok_or(Error::MissingApi("select_schema"))?;
         // SAFETY: the name stays valid and librime validates the session ID.
-        if unsafe { select(id, schema.as_ptr()) } != 0 {
+        if unsafe { select(self.native_id(id), schema.as_ptr()) } != 0 {
             Ok(())
         } else {
             Err(Error::SelectSchema)
@@ -165,7 +214,7 @@ impl<'a> RuntimeRef<'a> {
             .process_key
             .ok_or(Error::MissingApi("process_key"))?;
         // SAFETY: numeric key arguments and ID are handled by librime.
-        let accepted = unsafe { process(id, key.key_code, key.modifiers) } != 0;
+        let accepted = unsafe { process(self.native_id(id), key.key_code, key.modifiers) } != 0;
         Ok(if accepted {
             KeyStatus::Accept
         } else {
@@ -181,7 +230,7 @@ impl<'a> RuntimeRef<'a> {
             .commit_composition
             .ok_or(Error::MissingApi("commit_composition"))?;
         // SAFETY: librime validates the supplied session ID.
-        Ok(unsafe { commit(id) } != 0)
+        Ok(unsafe { commit(self.native_id(id)) } != 0)
     }
 
     /// Discards a composition without committing text.
@@ -192,7 +241,7 @@ impl<'a> RuntimeRef<'a> {
             .clear_composition
             .ok_or(Error::MissingApi("clear_composition"))?;
         // SAFETY: librime validates the supplied session ID.
-        unsafe { clear(id) };
+        unsafe { clear(self.native_id(id)) };
         Ok(())
     }
 
@@ -204,7 +253,7 @@ impl<'a> RuntimeRef<'a> {
             .select_candidate_on_current_page
             .ok_or(Error::MissingApi("select_candidate_on_current_page"))?;
         // SAFETY: librime checks the session ID and page-relative index.
-        Ok(unsafe { select(id, index) } != 0)
+        Ok(unsafe { select(self.native_id(id), index) } != 0)
     }
 
     /// Moves the highlight to a zero-based index on the current page.
@@ -215,7 +264,7 @@ impl<'a> RuntimeRef<'a> {
             .highlight_candidate_on_current_page
             .ok_or(Error::MissingApi("highlight_candidate_on_current_page"))?;
         // SAFETY: librime checks the session ID and page-relative index.
-        Ok(unsafe { highlight(id, index) } != 0)
+        Ok(unsafe { highlight(self.native_id(id), index) } != 0)
     }
 
     /// Moves the highlight toward the requested page. At a boundary it may
@@ -227,7 +276,12 @@ impl<'a> RuntimeRef<'a> {
             .change_page
             .ok_or(Error::MissingApi("change_page"))?;
         // SAFETY: the ID and direction flag are numeric values.
-        Ok(unsafe { change(id, c_int::from(direction == PageDirection::Previous)) } != 0)
+        Ok(unsafe {
+            change(
+                self.native_id(id),
+                c_int::from(direction == PageDirection::Previous),
+            )
+        } != 0)
     }
 
     /// Reads an option using a borrowed NUL-terminated name. Unset options
@@ -239,7 +293,7 @@ impl<'a> RuntimeRef<'a> {
             .get_option
             .ok_or(Error::MissingApi("get_option"))?;
         // SAFETY: name remains valid; librime validates the session ID.
-        Ok(unsafe { get(id, name.as_ptr()) } != 0)
+        Ok(unsafe { get(self.native_id(id), name.as_ptr()) } != 0)
     }
 
     /// Sets an option without allocating a name. Expired sessions are ignored.
@@ -250,12 +304,16 @@ impl<'a> RuntimeRef<'a> {
             .set_option
             .ok_or(Error::MissingApi("set_option"))?;
         // SAFETY: name stays valid throughout the synchronous call.
-        unsafe { set(id, name.as_ptr(), enabled.into()) };
+        unsafe { set(self.native_id(id), name.as_ptr(), enabled.into()) };
         Ok(())
     }
 
     /// Reclaims inactive sessions according to librime's inactivity policy.
-    /// This may invalidate caller-managed session IDs.
+    /// Stale IDs never identify a later Rust-owned session, even if librime
+    /// recycles the same address. No lookup of surviving sessions is performed
+    /// here, since that would reset their native inactivity timers. Metadata
+    /// for an expired ID is retired when it is queried or its native address
+    /// is reused; the native allocation itself is released by librime here.
     #[inline]
     pub fn cleanup_stale_sessions(self) -> Result<()> {
         let cleanup = self

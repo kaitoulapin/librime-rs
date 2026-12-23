@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::Mutex;
 
@@ -23,7 +23,7 @@ const MAX_PENDING_NOTIFICATIONS: usize = 256;
 /// A native notification copied before librime releases its message buffers.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Notification {
-    /// None for global notifications, such as deployment.
+    /// Opaque logical session identity, or None for global notifications such as deployment.
     pub session_id: Option<RimeSessionId>,
     pub kind: String,
     pub value: String,
@@ -62,6 +62,8 @@ pub(crate) struct NotificationState {
 struct NotificationData {
     pending: DetailedNotifications,
     deploy_result: Option<DeployResult>,
+    // None until the first Rust-owned session is registered.
+    managed_sessions: Option<BTreeMap<RimeSessionId, RimeSessionId>>,
 }
 
 impl NotificationState {
@@ -71,6 +73,21 @@ impl NotificationState {
         Self {
             state_label,
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn register_session(&self, native: RimeSessionId, logical: RimeSessionId) {
+        mutex_lock!(self.inner)
+            .managed_sessions
+            .get_or_insert_with(BTreeMap::new)
+            .insert(native, logical);
+    }
+
+    pub(crate) fn retire_session(&self, native: RimeSessionId, logical: RimeSessionId) {
+        if let Some(sessions) = &mut mutex_lock!(self.inner).managed_sessions
+            && sessions.get(&native) == Some(&logical)
+        {
+            sessions.remove(&native);
         }
     }
 
@@ -161,9 +178,20 @@ extern "C" fn notification_handler(
     } else {
         None
     };
-    let detail = DetailedNotification { event, state_label };
+    // Translate at emission, not at drain: a later session can reuse an
+    // address while an older notification is still queued.
+    let mut event = event;
     // No application code runs here: librime can still hold its own lock.
     let mut state = mutex_lock!(state.inner);
+    if let Some(sessions) = &state.managed_sessions
+        && let Some(native) = event.session_id
+    {
+        let Some(&logical) = sessions.get(&native) else {
+            return;
+        };
+        event.session_id = Some(logical);
+    }
+    let detail = DetailedNotification { event, state_label };
     if let Some(result) = deploy_result {
         state.deploy_result = Some(result);
     }
@@ -222,6 +250,29 @@ mod tests {
             }
         );
         assert_eq!(state.pending.events[1].event.session_id, None);
+    }
+
+    #[test]
+    fn managed_notifications_keep_the_identity_at_emission() {
+        let state = NotificationState::default();
+        let ptr = std::ptr::from_ref(&state).cast_mut().cast();
+        state.register_session(42, 100);
+        notification_handler(ptr, 42, c"option".as_ptr(), c"first".as_ptr());
+        state.register_session(42, 101);
+        notification_handler(ptr, 42, c"option".as_ptr(), c"second".as_ptr());
+        // Retiring an older mapping must not remove a replacement.
+        state.retire_session(42, 100);
+        notification_handler(ptr, 42, c"option".as_ptr(), c"third".as_ptr());
+        state.retire_session(42, 101);
+        notification_handler(ptr, 42, c"option".as_ptr(), c"expired".as_ptr());
+        let events = state.take_pending().events;
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.session_id)
+                .collect::<Vec<_>>(),
+            [Some(100), Some(101), Some(101)]
+        );
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl<'a> RuntimeRef<'a> {
             .ok_or(Error::MissingApi("free_context"))?;
         rime_struct!(context: RimeContext);
         // SAFETY: the borrowed runtime is live and the output is initialized.
-        if unsafe { get(id, &mut context) } == 0 {
+        if unsafe { get(self.native_id(id), &mut context) } == 0 {
             return Ok(None);
         }
         Ok(Some(Context {
@@ -74,7 +74,7 @@ impl<'a> RuntimeRef<'a> {
             .ok_or(Error::MissingApi("free_commit"))?;
         rime_struct!(commit: RimeCommit);
         // SAFETY: the borrowed runtime is live and the output is initialized.
-        if unsafe { get(id, &mut commit) } == 0 {
+        if unsafe { get(self.native_id(id), &mut commit) } == 0 {
             return Ok(None);
         }
         Ok(Some(Commit {
@@ -97,7 +97,7 @@ impl<'a> RuntimeRef<'a> {
             .ok_or(Error::MissingApi("free_status"))?;
         rime_struct!(status: RimeStatus);
         // SAFETY: the borrowed runtime is live and the output is initialized.
-        if unsafe { get(id, &mut status) } == 0 {
+        if unsafe { get(self.native_id(id), &mut status) } == 0 {
             return Ok(None);
         }
         Ok(Some(Status::from_rime(status, self, free)))

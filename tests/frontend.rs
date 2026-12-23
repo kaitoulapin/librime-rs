@@ -206,6 +206,11 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
         })
         .collect::<Vec<_>>();
     assert_eq!(ascii_events.len(), 2);
+    assert!(
+        ascii_events
+            .iter()
+            .all(|event| event.event.session_id == Some(id))
+    );
     assert_eq!(ascii_events[0].event.value, "ascii_mode");
     assert_eq!(ascii_events[0].state_label.as_deref(), Some("ASCII"));
     assert_eq!(ascii_events[1].event.value, "!ascii_mode");
@@ -224,6 +229,10 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
     let access = runtime.runtime_ref()?;
     assert!(!access.find_session(id)?);
     let next = access.create_session_id()?;
+    assert_ne!(id, next);
+    assert!(!access.find_session(id)?);
+    assert!(!access.destroy_session(id)?);
+    assert!(access.find_session(next)?);
     access.select_schema_cstr(next, c"frontend_test")?;
     assert_eq!(
         access.process_key(

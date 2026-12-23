@@ -71,7 +71,7 @@ impl<'s, 'engine> NativeCandidates<'s, 'engine> {
             rime_api_call!(
                 session.engine().api(),
                 candidate_list_from_index,
-                session.id(),
+                session.native_id(),
                 &mut raw,
                 index
             )

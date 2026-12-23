@@ -2,9 +2,10 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString};
+use std::marker::PhantomData;
 
 use crate::SessionId;
-use librime_sys::{RimeConfig, RimeConfigIterator};
+use librime_sys::{RimeApi, RimeConfig, RimeConfigIterator};
 
 use crate::errors::{Error, Result};
 use crate::ffi::native_cstr;
@@ -75,7 +76,14 @@ impl<'a> RuntimeRef<'a> {
         }
         // SAFETY: the native function writes at most the supplied buffer size.
         // Librime validates the opaque session ID before accessing its context.
-        Ok(unsafe { get(id, name.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) } != 0)
+        Ok(unsafe {
+            get(
+                self.native_id(id),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        } != 0)
     }
 
     /// Copies the full nonempty session property. Empty or absent values
@@ -112,18 +120,12 @@ impl<'a> RuntimeRef<'a> {
             .ok_or(Error::MissingApi("set_property"))?;
         // SAFETY: the strings are valid throughout the call; librime resolves
         // the session ID itself and copies the property into its context.
-        unsafe { set(id, name.as_ptr(), value.as_ptr()) };
+        unsafe { set(self.native_id(id), name.as_ptr(), value.as_ptr()) };
         Ok(())
     }
 }
 
 impl Engine {
-    pub(crate) fn runtime_ref(&self) -> RuntimeRef<'_> {
-        // SAFETY: Engine owns the validated native table and the exclusive
-        // runtime guard, and the result cannot outlive the engine.
-        unsafe { RuntimeRef::from_api(self.api()) }
-    }
-
     /// Opens a read-only deployed configuration file.
     pub fn open_config(&self, id: &str) -> Result<Option<Config<'_>>> {
         self.runtime_ref().open_config(id)
@@ -137,6 +139,14 @@ impl Engine {
 
 /// Owns an open, read-only native configuration handle.
 /// Its lifetime is bounded by the engine or external runtime that opened it.
+///
+/// ```compile_fail
+/// fn cannot_release_owner(engine: rime_api::Engine) {
+///     let config = engine.open_config("default").unwrap();
+///     drop(engine);
+///     drop(config);
+/// }
+/// ```
 pub struct Config<'a> {
     runtime: RuntimeRef<'a>,
     raw: UnsafeCell<RimeConfig>,
@@ -154,15 +164,6 @@ pub struct ConfigEntry {
 impl Config<'_> {
     fn raw(&self) -> *mut RimeConfig {
         self.raw.get()
-    }
-
-    /// Temporarily exposes the native handle to an existing C integration.
-    ///
-    /// # Safety
-    /// The caller may only read it during this Config's lifetime. Do not
-    /// close, mutate, or retain it, or access it concurrently with Rust.
-    pub unsafe fn as_raw(&self) -> *mut RimeConfig {
-        self.raw()
     }
 
     /// Reads a Boolean, returning None for a missing or incompatible value.
@@ -300,37 +301,53 @@ impl Config<'_> {
         Ok(Some(entries))
     }
 
-    fn iterator(&self, key: &CStr, list: bool) -> Result<Option<ConfigIterator>> {
-        let begin = if list {
-            self.runtime
-                .api()
-                .config_begin_list
-                .ok_or(Error::MissingApi("config_begin_list"))?
-        } else {
-            self.runtime
-                .api()
-                .config_begin_map
-                .ok_or(Error::MissingApi("config_begin_map"))?
-        };
-        let end = self
-            .runtime
-            .api()
-            .config_end
-            .ok_or(Error::MissingApi("config_end"))?;
-        let mut raw = RimeConfigIterator::default();
-        // SAFETY: native config and key are live, and raw is fresh.
-        if unsafe { begin(&mut raw, self.raw(), key.as_ptr()) } == 0 {
-            return Ok(None);
-        }
-        Ok(Some(ConfigIterator { raw, end }))
+    fn iterator(&self, key: &CStr, list: bool) -> Result<Option<ConfigIterator<'_>>> {
+        // SAFETY: self owns the open config for the entire iterator borrow.
+        unsafe { ConfigIterator::begin(self, self.runtime.api(), self.raw(), key, list) }
     }
 }
 
-struct ConfigIterator {
-    raw: RimeConfigIterator,
+/// Owns the native iterator while borrowing the config or settings that owns
+/// its backing container. Both iteration paths use the same guard.
+pub(crate) struct ConfigIterator<'owner> {
+    pub(crate) raw: RimeConfigIterator,
     end: unsafe extern "C" fn(*mut RimeConfigIterator),
+    _owner: PhantomData<&'owner ()>,
 }
-impl Drop for ConfigIterator {
+
+impl<'owner> ConfigIterator<'owner> {
+    /// SAFETY: raw must be the live native config borrowed from owner. Its
+    /// contents must not change for the duration of the iterator.
+    pub(crate) unsafe fn begin(
+        _owner: &'owner impl Sized,
+        api: &'owner RimeApi,
+        config: *mut RimeConfig,
+        key: &CStr,
+        list: bool,
+    ) -> Result<Option<Self>> {
+        let begin = if list {
+            api.config_begin_list
+                .ok_or(Error::MissingApi("config_begin_list"))?
+        } else {
+            api.config_begin_map
+                .ok_or(Error::MissingApi("config_begin_map"))?
+        };
+        let end = api.config_end.ok_or(Error::MissingApi("config_end"))?;
+        let mut raw = RimeConfigIterator::default();
+        // SAFETY: the caller guarantees the config is live and the iterator
+        // output and NUL-terminated key are valid during this call.
+        if unsafe { begin(&mut raw, config, key.as_ptr()) } == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            raw,
+            end,
+            _owner: PhantomData,
+        }))
+    }
+}
+
+impl Drop for ConfigIterator<'_> {
     fn drop(&mut self) {
         // SAFETY: successful begin transferred exactly one iterator to this guard.
         unsafe { (self.end)(&mut self.raw) };
@@ -340,5 +357,61 @@ impl Drop for Config<'_> {
     fn drop(&mut self) {
         // SAFETY: successful open transferred exactly one handle to this guard.
         unsafe { (self.close)(self.raw()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_char;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+    static ENDED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn open(_: *const c_char, _: *mut RimeConfig) -> i32 {
+        1
+    }
+    unsafe extern "C" fn close(_: *mut RimeConfig) -> i32 {
+        CLOSED.fetch_add(1, Ordering::Relaxed);
+        1
+    }
+    unsafe extern "C" fn begin(
+        _: *mut RimeConfigIterator,
+        _: *mut RimeConfig,
+        _: *const c_char,
+    ) -> i32 {
+        1
+    }
+    unsafe extern "C" fn next(_: *mut RimeConfigIterator) -> i32 {
+        1
+    }
+    unsafe extern "C" fn end(_: *mut RimeConfigIterator) {
+        ENDED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn invalid_entry_releases_iterator_before_config() {
+        let api = RimeApi {
+            config_open: Some(open),
+            config_close: Some(close),
+            config_begin_map: Some(begin),
+            config_next: Some(next),
+            config_end: Some(end),
+            ..RimeApi::default()
+        };
+        // SAFETY: the fake table and all called functions live throughout the
+        // test and the fake config has no external runtime storage.
+        let runtime = unsafe { RuntimeRef::from_api(&api) };
+        let config = runtime.open_config("fixture").unwrap().unwrap();
+        // The fake iterator reports an entry with its required path missing.
+        assert!(matches!(
+            config.map_entries("map"),
+            Err(Error::InvalidConfigEntryPath)
+        ));
+        assert_eq!(ENDED.load(Ordering::Relaxed), 1);
+        assert_eq!(CLOSED.load(Ordering::Relaxed), 0);
+        drop(config);
+        assert_eq!(CLOSED.load(Ordering::Relaxed), 1);
     }
 }

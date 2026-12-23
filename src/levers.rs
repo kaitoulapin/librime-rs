@@ -44,7 +44,11 @@ pub(crate) fn user_dictionaries(rime: &RimeApi) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
 
-    let mut iterator = UserDictionaries { api, raw };
+    let mut iterator = UserDictionaries {
+        api,
+        raw,
+        _runtime: rime,
+    };
     let mut names = Vec::new();
     loop {
         // SAFETY: initialization succeeded and the guard owns the live
@@ -208,12 +212,13 @@ fn covers(data_size: c_int, end: usize) -> bool {
     usize::try_from(data_size).is_ok_and(|bytes| bytes + size_of::<c_int>() >= end)
 }
 
-struct UserDictionaries {
+struct UserDictionaries<'runtime> {
+    _runtime: &'runtime RimeApi,
     api: DictionaryApi,
     raw: RimeUserDictIterator,
 }
 
-impl Drop for UserDictionaries {
+impl Drop for UserDictionaries<'_> {
     fn drop(&mut self) {
         // SAFETY: this guard is constructed only after successful init and
         // owns the iterator until Drop, including early returns.

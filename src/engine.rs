@@ -202,6 +202,7 @@ pub enum MaintenanceOutcome {
 pub struct EngineRuntime {
     api: &'static RimeApi,
     notifications: Arc<NotificationState>,
+    sessions: crate::runtime::SessionPool,
     traits: Traits,
     running: bool,
     _exclusive: MutexGuard<'static, ()>,
@@ -240,6 +241,7 @@ impl EngineRuntime {
         }
         Ok(Self {
             api,
+            sessions: crate::runtime::SessionPool::new(Arc::clone(&notifications)),
             notifications,
             traits,
             running: false,
@@ -289,6 +291,10 @@ impl EngineRuntime {
         unsafe {
             rime_api_call!(self.api, join_maintenance_thread);
             rime_api_call!(self.api, set_notification_handler, None, null_mut());
+        }
+        self.sessions.clear();
+        // SAFETY: all Rust-owned sessions and the notification handler are gone.
+        unsafe {
             rime_api_call!(self.api, finalize);
         }
         self.running = false;
@@ -313,8 +319,7 @@ impl EngineRuntime {
         if !self.running {
             return Err(Error::EngineNotRunning);
         }
-        // SAFETY: the exclusive owner is live and this borrow cannot outlive it.
-        Ok(unsafe { crate::RuntimeRef::from_api(self.api) })
+        Ok(crate::RuntimeRef::owned(self.api, &self.sessions))
     }
 
     pub fn is_running(&self) -> bool {
@@ -378,6 +383,12 @@ impl Engine {
         let mut runtime = EngineRuntime::prepare(traits, false)?;
         runtime.start();
         Ok(Self { runtime })
+    }
+
+    pub(crate) fn runtime_ref(&self) -> crate::RuntimeRef<'_> {
+        self.runtime
+            .runtime_ref()
+            .expect("Engine owns a running runtime")
     }
 
     pub(crate) fn api(&self) -> &RimeApi {

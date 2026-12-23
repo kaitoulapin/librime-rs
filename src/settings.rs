@@ -1,16 +1,18 @@
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char};
+use std::marker::PhantomData;
 use std::mem::{offset_of, size_of};
 use std::path::PathBuf;
 use std::ptr::{NonNull, addr_of, null_mut};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use librime_sys::{
-    RimeConfig, RimeConfigIterator, RimeCustomSettings, RimeLeversApi, RimeSchemaList,
-    RimeSchemaListItem, RimeSwitcherSettings,
+    RimeConfig, RimeCustomSettings, RimeLeversApi, RimeSchemaList, RimeSchemaListItem,
+    RimeSwitcherSettings,
 };
 
 use crate::Deployer;
+use crate::config::ConfigIterator;
 use crate::engine::Schema;
 use crate::errors::{Error, Result};
 use crate::levers::levers_prefix;
@@ -248,10 +250,7 @@ impl<'d> UserSettings<'d> {
             slot!(self.api, get_selected_schema_list)
         };
         let destroy = slot!(self.api, schema_list_destroy);
-        let mut result = SchemaArray {
-            raw: RimeSchemaList::default(),
-            destroy,
-        };
+        let mut result = SchemaArray::new(self, destroy);
         let handle: *mut RimeSwitcherSettings = self.raw.as_ptr().cast();
         // SAFETY: private callers use only the switcher subtype; the guard
         // owns the native array and keeps its source settings alive.
@@ -271,7 +270,7 @@ impl<'d> UserSettings<'d> {
         entries.iter().map(read).collect()
     }
 
-    fn config(&self) -> Result<RimeConfig> {
+    fn config(&self) -> Result<BorrowedConfig<'_>> {
         let config = slot!(self.api, settings_get_config);
         let mut value = RimeConfig { ptr: null_mut() };
         // SAFETY: the result is borrowed from the live settings handle. The
@@ -279,7 +278,10 @@ impl<'d> UserSettings<'d> {
         if unsafe { config(self.raw.as_ptr(), &raw mut value) } == 0 || value.ptr.is_null() {
             return Err(Error::SettingsOperation("read deployed configuration"));
         }
-        Ok(value)
+        Ok(BorrowedConfig {
+            raw: value,
+            _owner: PhantomData,
+        })
     }
 
     /// Reads and copies a string from the deployed configuration.
@@ -292,7 +294,7 @@ impl<'d> UserSettings<'d> {
             .config_get_cstring
             .ok_or(Error::MissingApi("config_get_cstring"))?;
         // SAFETY: the borrowed config and key remain live while the result is copied.
-        unsafe { copy_text(get(&raw mut config, key.as_ptr())) }
+        unsafe { copy_text(get(&raw mut config.raw, key.as_ptr())) }
     }
 
     /// Copies the immediate keys in a deployed configuration map.
@@ -300,18 +302,14 @@ impl<'d> UserSettings<'d> {
         let key = CString::new(key)?;
         let mut config = self.config()?;
         let api = self.runtime.settings_rime_api();
-        let begin = api
-            .config_begin_map
-            .ok_or(Error::MissingApi("config_begin_map"))?;
         let next = api.config_next.ok_or(Error::MissingApi("config_next"))?;
-        let end = api.config_end.ok_or(Error::MissingApi("config_end"))?;
-        let mut raw = RimeConfigIterator::default();
-        // SAFETY: all storage is live. A successful begin owns an iterator
-        // whose backing config remains borrowed from this settings object.
-        if unsafe { begin(&raw mut raw, &raw mut config, key.as_ptr()) } == 0 {
+        // SAFETY: the config is borrowed from self and is kept alive for
+        // the whole iterator. The settings cannot be mutated while borrowed.
+        let Some(mut iter) =
+            (unsafe { ConfigIterator::begin(self, api, &raw mut config.raw, &key, false) })?
+        else {
             return Ok(Vec::new());
-        }
-        let mut iter = ConfigIterator { raw, end };
+        };
         let mut keys = Vec::new();
         // SAFETY: this is the live iterator initialized by begin.
         while unsafe { next(&raw mut iter.raw) } != 0 {
@@ -368,28 +366,37 @@ impl Drop for UserSettings<'_> {
     }
 }
 
-struct SchemaArray {
-    raw: RimeSchemaList,
-    destroy: unsafe extern "C" fn(*mut RimeSchemaList),
+// A settings configuration is borrowed, not owned: calling config_close
+// on it would destroy storage still owned by CustomSettings.
+struct BorrowedConfig<'settings> {
+    raw: RimeConfig,
+    _owner: PhantomData<&'settings ()>,
 }
 
-impl Drop for SchemaArray {
+struct SchemaArray<'settings> {
+    raw: RimeSchemaList,
+    destroy: unsafe extern "C" fn(*mut RimeSchemaList),
+    _owner: PhantomData<&'settings ()>,
+}
+
+impl<'settings> SchemaArray<'settings> {
+    fn new(
+        _owner: &'settings UserSettings<'_>,
+        destroy: unsafe extern "C" fn(*mut RimeSchemaList),
+    ) -> Self {
+        Self {
+            raw: RimeSchemaList::default(),
+            destroy,
+            _owner: PhantomData,
+        }
+    }
+}
+
+impl Drop for SchemaArray<'_> {
     fn drop(&mut self) {
         // SAFETY: the guard owns the list's storage; the native destructor also
         // accepts an empty list, and does not free its borrowed strings.
         unsafe { (self.destroy)(&raw mut self.raw) };
-    }
-}
-
-struct ConfigIterator {
-    raw: RimeConfigIterator,
-    end: unsafe extern "C" fn(*mut RimeConfigIterator),
-}
-
-impl Drop for ConfigIterator {
-    fn drop(&mut self) {
-        // SAFETY: this guard is constructed only after a successful begin.
-        unsafe { (self.end)(&raw mut self.raw) };
     }
 }
 
