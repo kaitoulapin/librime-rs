@@ -85,6 +85,21 @@ impl<'engine> Session<'engine> {
         unsafe { rime_api_call!(self.engine.api(), find_session, self.session_id) != 0 }
     }
 
+    /// Retrieves the full nonempty property, or None if absent or empty.
+    pub fn property(&self, name: &str) -> Result<Option<String>> {
+        self.engine.runtime_ref().property(self.session_id, name)
+    }
+
+    /// Sets a property on the session's context. Invalid session IDs are
+    /// ignored by librime; the native operation has no status return.
+    pub fn set_property(&self, name: &str, value: &str) -> Result<()> {
+        let name = CString::new(name)?;
+        let value = CString::new(value)?;
+        self.engine
+            .runtime_ref()
+            .set_property(self.session_id, &name, &value)
+    }
+
     pub fn select_schema(&self, id: &str) -> Result<()> {
         let s = CString::new(id)?;
         // SAFETY: the engine and session are live, and s remains a valid C

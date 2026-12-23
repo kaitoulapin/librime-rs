@@ -41,6 +41,7 @@
 //!
 
 mod candidates;
+mod config;
 mod deployer;
 mod engine;
 pub mod errors;
@@ -52,6 +53,7 @@ mod settings;
 mod snapshot;
 
 pub use candidates::OwnedCandidate;
+pub use config::{Config, ConfigEntry, RuntimeRef};
 pub use deployer::Deployer;
 pub use engine::{Engine, Schema, Traits};
 pub use notification::{DeployResult, Notification, Notifications};

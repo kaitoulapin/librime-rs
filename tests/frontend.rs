@@ -15,6 +15,16 @@ schema_list:
   - schema: frontend_test
 menu:
   page_size: 3
+fixture:
+  enabled: true
+  number: -42
+  text: "文字☃"
+  empty: ""
+  empty_map: {}
+  nested:
+    alpha: true
+    beta: false
+  items: [one, two]
 "#;
 
 const SCHEMA: &str = r#"schema:
@@ -138,6 +148,89 @@ fn user_dictionaries_rejects_an_engine_without_dictionary_support()
     assert!(matches!(
         engine.user_dictionaries(),
         Err(Error::MissingDictionaryModule)
+    ));
+    Ok(())
+}
+
+#[test]
+fn reads_deployed_configuration_and_session_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
+    let config = engine.open_config("default")?.expect("deployed default");
+    assert_eq!(config.integer("menu/page_size")?, Some(3));
+    assert_eq!(config.boolean("fixture/enabled")?, Some(true));
+    assert_eq!(config.integer("fixture/number")?, Some(-42));
+    assert_eq!(config.string("fixture/text")?.as_deref(), Some("文字☃"));
+    assert_eq!(config.string("fixture/empty")?.as_deref(), Some(""));
+    assert_eq!(config.string("fixture/missing")?, None);
+    assert_eq!(config.integer("fixture/text")?, None);
+    assert_eq!(config.boolean("fixture/missing")?, None);
+    assert!(config.is_map("fixture")?);
+    assert!(config.is_map("fixture/empty_map")?);
+    assert_eq!(config.map_entries("fixture/empty_map")?, Some(vec![]));
+    assert_eq!(config.map_entries("fixture/number")?, None);
+    let entries = config.map_entries("fixture/nested")?.unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.key.as_deref(), e.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("alpha"), "fixture/nested/alpha"),
+            (Some("beta"), "fixture/nested/beta")
+        ]
+    );
+    let entries = config.list_entries("fixture/items")?.unwrap();
+    assert_eq!(
+        entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+        ["fixture/items/@0", "fixture/items/@1"]
+    );
+    assert_eq!(config.string(&entries[1].path)?.as_deref(), Some("two"));
+    assert_eq!(config.list_entries("fixture/missing")?, None);
+    assert!(matches!(
+        config.string("bad\0path"),
+        Err(Error::CStringNul(_))
+    ));
+    let mut buffer = [0u8; 2];
+    assert!(config.string_into(c"fixture/items/@0", &mut buffer)?);
+    assert_eq!(&buffer, b"on");
+    assert!(matches!(
+        config.string_into(c"fixture/text", &mut []),
+        Err(Error::EmptyNativeBuffer)
+    ));
+    let schema = engine
+        .open_schema("frontend_test")?
+        .expect("deployed schema");
+    assert_eq!(
+        schema.string("schema/name")?.as_deref(),
+        Some("Frontend Test")
+    );
+    drop(schema);
+    drop(config);
+
+    let first = engine.create_session()?;
+    let second = engine.create_session()?;
+    assert_eq!(first.property("client_app")?, None);
+    let long_value = "會話屬性".repeat(200);
+    first.set_property("client_app", &long_value)?;
+    assert_eq!(
+        first.property("client_app")?.as_deref(),
+        Some(long_value.as_str())
+    );
+    assert_eq!(second.property("client_app")?, None);
+    first.set_property("client_app", "")?;
+    assert_eq!(first.property("client_app")?, None);
+    assert!(matches!(
+        first.set_property("bad\0name", "value"),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(matches!(
+        first.set_property("client_app", "bad\0value"),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(matches!(
+        first.property("bad\0name"),
+        Err(Error::CStringNul(_))
     ));
     Ok(())
 }
