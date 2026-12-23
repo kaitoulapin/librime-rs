@@ -295,6 +295,28 @@ impl EngineRuntime {
         self.notifications.clear();
     }
 
+    /// Borrows the running service. The borrow and any snapshots or configs
+    /// derived from it must be dropped before stopping or restarting.
+    /// Returns an error if the runtime is not running.
+    ///
+    /// ```compile_fail
+    /// fn cannot_stop_with_live_snapshot(mut runtime: rime_api::EngineRuntime) {
+    ///     let access = runtime.runtime_ref().unwrap();
+    ///     let session = access.create_session_id().unwrap();
+    ///     let context = access.context(session).unwrap();
+    ///     runtime.stop();
+    ///     drop(context);
+    /// }
+    /// ```
+    #[inline]
+    pub fn runtime_ref(&self) -> Result<crate::RuntimeRef<'_>> {
+        if !self.running {
+            return Err(Error::EngineNotRunning);
+        }
+        // SAFETY: the exclusive owner is live and this borrow cannot outlive it.
+        Ok(unsafe { crate::RuntimeRef::from_api(self.api) })
+    }
+
     pub fn is_running(&self) -> bool {
         self.running
     }

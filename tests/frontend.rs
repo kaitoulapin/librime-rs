@@ -188,23 +188,15 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
         MaintenanceOutcome::Completed(Some(DeployResult::Success))
     );
     runtime.take_detailed_notifications();
-    // SAFETY: this test exclusively owns the initialized runtime, and the
-    // pinned SDK's API table and functions stay valid across the test.
-    let api = unsafe { &*librime_sys::rime_get_api() };
-    // SAFETY: the runtime is started, and the fixture's deployed scheme
-    // is selected using a NUL-terminated string. No competing runtime exists.
-    let id = unsafe {
-        let id = api.create_session.unwrap()();
-        assert_ne!(id, 0);
-        assert_ne!(api.select_schema.unwrap()(id, c"frontend_test".as_ptr()), 0);
-        id
-    };
+    let access = runtime.runtime_ref()?;
+    let id = access.create_session_id()?;
+    assert!(access.find_session(id)?);
+    access.select_schema_cstr(id, c"frontend_test")?;
     runtime.take_detailed_notifications();
-    // SAFETY: native session is live, and both option names are NUL-terminated.
-    unsafe {
-        api.set_option.unwrap()(id, c"ascii_mode".as_ptr(), 1);
-        api.set_option.unwrap()(id, c"ascii_mode".as_ptr(), 0);
-    }
+    access.set_option_cstr(id, c"ascii_mode", true)?;
+    assert!(access.option_cstr(id, c"ascii_mode")?);
+    access.set_option_cstr(id, c"ascii_mode", false)?;
+    assert!(!access.option_cstr(id, c"ascii_mode")?);
     let events = runtime.take_detailed_notifications();
     let ascii_events = events
         .events
@@ -222,14 +214,55 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
     runtime.stop();
     runtime.stop();
     assert!(!runtime.is_running());
-    // SAFETY: librime permits querying an expired native session ID even
-    // after stopping. It must not find the previous session.
-    assert_eq!(unsafe { api.find_session.unwrap()(id) }, 0);
+    assert!(matches!(
+        runtime.runtime_ref(),
+        Err(Error::EngineNotRunning)
+    ));
     runtime.start();
     assert!(runtime.is_running());
-    // SAFETY: check before allocating a new session, whose native address
-    // might otherwise reuse the old opaque ID.
-    assert_eq!(unsafe { api.find_session.unwrap()(id) }, 0);
+    // Check before creating a new session, which may reuse a native address.
+    let access = runtime.runtime_ref()?;
+    assert!(!access.find_session(id)?);
+    let next = access.create_session_id()?;
+    access.select_schema_cstr(next, c"frontend_test")?;
+    assert_eq!(
+        access.process_key(
+            next,
+            rime_api::KeyEvent {
+                key_code: i32::from(b'a'),
+                modifiers: 0
+            }
+        )?,
+        rime_api::KeyStatus::Accept
+    );
+    let context = access.context(next)?.expect("composition");
+    assert_eq!(context.composition_view().preedit.unwrap().as_c_str(), c"a");
+    assert_eq!(
+        context.menu_info().num_candidates,
+        context.menu().num_candidates
+    );
+    let candidate = context.candidate_at(0).expect("first candidate");
+    assert!(
+        context
+            .candidate_at(context.menu_info().num_candidates)
+            .is_none()
+    );
+    let text = candidate.text.unwrap().as_c_str().to_owned();
+    let status = access.status(next)?.unwrap();
+    assert!(status.is_composing);
+    assert_eq!(
+        status.schema_id_view().unwrap().as_c_str(),
+        c"frontend_test"
+    );
+    assert!(access.select_candidate_on_current_page(next, 0)?);
+    let commit = access.take_commit(next)?.expect("commit");
+    assert_eq!(commit.text_view().unwrap().as_c_str(), text.as_c_str());
+    assert!(access.take_commit(next)?.is_none());
+    assert!(access.destroy_session(next)?);
+    assert!(!access.find_session(next)?);
+    // Native snapshots own their allocations even after the session closes.
+    assert_eq!(candidate.text.unwrap().as_c_str(), text.as_c_str());
+    drop((commit, status, context));
     assert!(matches!(
         runtime.maintenance_and_wait(false)?,
         MaintenanceOutcome::NotStarted | MaintenanceOutcome::Completed(Some(DeployResult::Success))

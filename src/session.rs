@@ -1,7 +1,9 @@
 use std::ffi::{CStr, CString};
-use std::os::raw::c_int;
 
-use librime_sys::{RimeKeyCode, RimeModifier, RimeSessionId};
+use librime_sys::{RimeKeyCode, RimeModifier};
+
+/// Pointer-sized opaque session identity. Zero is never a valid session.
+pub type SessionId = librime_sys::RimeSessionId;
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
@@ -17,11 +19,7 @@ pub enum KeyStatus {
 
 impl Engine {
     pub fn create_session(&self) -> Result<Session<'_>> {
-        // SAFETY: self owns the initialized engine and a validated API table.
-        let session_id = unsafe { rime_api_call!(self.api(), create_session) };
-        if session_id == 0 {
-            return Err(Error::CreateSession);
-        }
+        let session_id = self.runtime_ref().create_session_id()?;
         Ok(Session {
             engine: self,
             session_id,
@@ -59,7 +57,7 @@ fn validate_caret_offset(text: &str, offset: usize) -> Result<()> {
 
 pub struct Session<'engine> {
     engine: &'engine Engine,
-    session_id: RimeSessionId,
+    session_id: SessionId,
 }
 
 impl Drop for Session<'_> {
@@ -75,14 +73,16 @@ impl<'engine> Session<'engine> {
         self.engine
     }
 
-    pub fn id(&self) -> RimeSessionId {
+    pub fn id(&self) -> SessionId {
         self.session_id
     }
 
     /// Returns whether librime still recognizes this session.
     pub fn is_valid(&self) -> bool {
-        // SAFETY: the engine is live, and librime checks this opaque session ID.
-        unsafe { rime_api_call!(self.engine.api(), find_session, self.session_id) != 0 }
+        self.engine
+            .runtime_ref()
+            .find_session(self.session_id)
+            .unwrap_or(false)
     }
 
     /// Retrieves the full nonempty property, or None if absent or empty.
@@ -119,39 +119,16 @@ impl<'engine> Session<'engine> {
     }
 
     pub fn select_schema(&self, id: &str) -> Result<()> {
-        let s = CString::new(id)?;
-        // SAFETY: the engine and session are live, and s remains a valid C
-        // string for the duration of this call.
-        unsafe {
-            if rime_api_call!(
-                self.engine.api(),
-                select_schema,
-                self.session_id,
-                s.as_ptr()
-            ) == 0
-            {
-                return Err(Error::SelectSchema);
-            }
-        }
-        Ok(())
+        self.engine
+            .runtime_ref()
+            .select_schema_cstr(self.session_id, &CString::new(id)?)
     }
 
     pub fn process_key(&self, key: KeyEvent) -> KeyStatus {
-        // SAFETY: the engine and session are live; both arguments are C ints.
-        let status = unsafe {
-            rime_api_call!(
-                self.engine.api(),
-                process_key,
-                self.session_id,
-                key.key_code,
-                key.modifiers
-            )
-        };
-        if status != 0 {
-            KeyStatus::Accept
-        } else {
-            KeyStatus::Pass
-        }
+        self.engine
+            .runtime_ref()
+            .process_key(self.session_id, key)
+            .expect("validated librime API")
     }
 
     pub fn close(mut self) -> Result<()> {
@@ -160,45 +137,27 @@ impl<'engine> Session<'engine> {
 
     fn close_inner(&mut self) -> Result<()> {
         let id = std::mem::take(&mut self.session_id);
-        // SAFETY: this consumes the session ID once while the engine is live.
-        if unsafe { rime_api_call!(self.engine.api(), destroy_session, id) } == 0 {
-            Err(Error::CloseSession)
-        } else {
+        if self.engine.runtime_ref().destroy_session(id)? {
             Ok(())
+        } else {
+            Err(Error::CloseSession)
         }
     }
 
     /// Reads a per-session option. Unset options return `false`.
     /// Returns an error if the option name contains an interior NUL byte.
     pub fn option(&self, name: &str) -> Result<bool> {
-        let name = CString::new(name)?;
-        // SAFETY: the session is live, and the C string is valid for this call.
-        Ok(unsafe {
-            rime_api_call!(
-                self.engine.api(),
-                get_option,
-                self.session_id,
-                name.as_ptr()
-            ) != 0
-        })
+        self.engine
+            .runtime_ref()
+            .option_cstr(self.session_id, &CString::new(name)?)
     }
 
     /// Sets a per-session option such as `ascii_mode` or a custom scheme switch.
     /// Returns an error if the option name contains an interior NUL byte.
     pub fn set_option(&self, name: &str, enabled: bool) -> Result<()> {
-        let name = CString::new(name)?;
-        // SAFETY: the session is live and the native setter reads the C string
-        // synchronously. Rust bool is translated to a C integer flag.
-        unsafe {
-            rime_api_call!(
-                self.engine.api(),
-                set_option,
-                self.session_id,
-                name.as_ptr(),
-                c_int::from(enabled)
-            );
-        }
-        Ok(())
+        self.engine
+            .runtime_ref()
+            .set_option_cstr(self.session_id, &CString::new(name)?, enabled)
     }
 
     /// Copies the raw input and its UTF-8 byte caret position.
@@ -272,8 +231,10 @@ impl<'engine> Session<'engine> {
 
     /// Discards the pending composition without committing it.
     pub fn clear_composition(&self) {
-        // SAFETY: the session and engine remain live for the entire call.
-        unsafe { rime_api_call!(self.engine.api(), clear_composition, self.session_id) };
+        self.engine
+            .runtime_ref()
+            .clear_composition(self.session_id)
+            .expect("validated librime API")
     }
 
     /// Moves the candidate highlight in the requested page direction.
@@ -281,23 +242,19 @@ impl<'engine> Session<'engine> {
     /// Returns true if the highlight moved, even if the page number stayed
     /// the same. At a list boundary, movement may stop within the current page.
     pub fn move_highlight_by_page(&self, direction: PageDirection) -> bool {
-        let backward = c_int::from(direction == PageDirection::Previous);
-        // SAFETY: the session is live and backward is a C integer flag.
-        unsafe { rime_api_call!(self.engine.api(), change_page, self.session_id, backward) != 0 }
+        self.engine
+            .runtime_ref()
+            .move_highlight_by_page(self.session_id, direction)
+            .unwrap_or(false)
     }
 
     /// Moves the highlight using a zero-based index on the displayed page,
     /// without selecting or committing a candidate. Returns whether it moved.
     pub fn highlight_candidate_on_current_page(&self, index: usize) -> bool {
-        // SAFETY: the session is live; librime checks the page-relative index.
-        unsafe {
-            rime_api_call!(
-                self.engine.api(),
-                highlight_candidate_on_current_page,
-                self.session_id,
-                index
-            ) != 0
-        }
+        self.engine
+            .runtime_ref()
+            .highlight_candidate_on_current_page(self.session_id, index)
+            .unwrap_or(false)
     }
 
     /// Selects a candidate by its zero-based index in the full candidate list.
@@ -314,21 +271,18 @@ impl<'engine> Session<'engine> {
 
     /// Select a zero-based candidate on the displayed page.
     pub fn select_candidate_on_current_page(&self, index: usize) -> bool {
-        // SAFETY: the session is live, and librime handles the numeric index.
-        unsafe {
-            rime_api_call!(
-                self.engine.api(),
-                select_candidate_on_current_page,
-                self.session_id,
-                index
-            ) != 0
-        }
+        self.engine
+            .runtime_ref()
+            .select_candidate_on_current_page(self.session_id, index)
+            .unwrap_or(false)
     }
 
     /// Request that librime commit the current composition.
     pub fn commit_composition(&self) -> bool {
-        // SAFETY: the engine and session remain live for the entire call.
-        unsafe { rime_api_call!(self.engine.api(), commit_composition, self.session_id) != 0 }
+        self.engine
+            .runtime_ref()
+            .commit_composition(self.session_id)
+            .unwrap_or(false)
     }
 
     pub fn simulate_key_sequence(&self, key_sequence: &str) -> Result<()> {

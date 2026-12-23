@@ -2,40 +2,15 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString};
-use std::marker::PhantomData;
 
-use librime_sys::{RimeApi, RimeConfig, RimeConfigIterator, RimeSessionId};
+use crate::SessionId;
+use librime_sys::{RimeConfig, RimeConfigIterator};
 
-use crate::Engine;
 use crate::errors::{Error, Result};
 use crate::ffi::native_cstr;
-
-/// Borrows a librime runtime initialized and managed by an external host.
-///
-/// Ordinary Rust applications should use [Engine] instead, which manages the
-/// process-wide runtime, notifications and shutdown automatically.
-#[derive(Clone, Copy)]
-pub struct RuntimeRef<'a> {
-    api: &'a RimeApi,
-    _thread_bound: PhantomData<*mut ()>,
-}
+use crate::{Engine, RuntimeRef};
 
 impl<'a> RuntimeRef<'a> {
-    /// Creates a non-owning adapter for an existing native runtime.
-    ///
-    /// # Safety
-    /// The caller must provide a complete, immutable API table and keep the
-    /// librime runtime alive until every configuration handle is dropped.
-    /// Calls must be serialized with all other host access, including
-    /// maintenance and finalization. This adapter does not initialize or
-    /// finalize the process-wide runtime.
-    pub unsafe fn from_api(api: &'a RimeApi) -> Self {
-        Self {
-            api,
-            _thread_bound: PhantomData,
-        }
-    }
-
     /// Opens a deployed configuration by ID, e.g. "weasel" or "default".
     /// Returns None when librime cannot open it.
     pub fn open_config(self, id: &str) -> Result<Option<Config<'a>>> {
@@ -59,16 +34,16 @@ impl<'a> RuntimeRef<'a> {
 
     fn open(self, id: &CStr, schema: bool) -> Result<Option<Config<'a>>> {
         let open = if schema {
-            self.api
+            self.api()
                 .schema_open
                 .ok_or(Error::MissingApi("schema_open"))?
         } else {
-            self.api
+            self.api()
                 .config_open
                 .ok_or(Error::MissingApi("config_open"))?
         };
         let close = self
-            .api
+            .api()
             .config_close
             .ok_or(Error::MissingApi("config_close"))?;
         let mut raw = RimeConfig::default();
@@ -90,9 +65,9 @@ impl<'a> RuntimeRef<'a> {
     /// property exists, not that it fits. When truncated, the buffer may not
     /// contain a NUL terminator. The caller may reserve a final zero byte by
     /// passing only the preceding part of its buffer.
-    pub fn property_into(self, id: RimeSessionId, name: &CStr, buffer: &mut [u8]) -> Result<bool> {
+    pub fn property_into(self, id: SessionId, name: &CStr, buffer: &mut [u8]) -> Result<bool> {
         let get = self
-            .api
+            .api()
             .get_property
             .ok_or(Error::MissingApi("get_property"))?;
         if buffer.is_empty() {
@@ -105,7 +80,7 @@ impl<'a> RuntimeRef<'a> {
 
     /// Copies the full nonempty session property. Empty or absent values
     /// (including an expired session) return None, as in the native API.
-    pub fn property(self, id: RimeSessionId, name: &str) -> Result<Option<String>> {
+    pub fn property(self, id: SessionId, name: &str) -> Result<Option<String>> {
         let name = CString::new(name)?;
         let mut buffer = vec![0; 256];
         // Native get_property uses strncpy and does not report the length.
@@ -130,9 +105,9 @@ impl<'a> RuntimeRef<'a> {
 
     /// Sets a session property. The native setter is void; an expired session
     /// is ignored by librime. Both arguments must be free of interior NULs.
-    pub fn set_property(self, id: RimeSessionId, name: &CStr, value: &CStr) -> Result<()> {
+    pub fn set_property(self, id: SessionId, name: &CStr, value: &CStr) -> Result<()> {
         let set = self
-            .api
+            .api()
             .set_property
             .ok_or(Error::MissingApi("set_property"))?;
         // SAFETY: the strings are valid throughout the call; librime resolves
@@ -199,7 +174,7 @@ impl Config<'_> {
     pub fn boolean_cstr(&self, key: &CStr) -> Result<Option<bool>> {
         let get = self
             .runtime
-            .api
+            .api()
             .config_get_bool
             .ok_or(Error::MissingApi("config_get_bool"))?;
         let mut value = 0;
@@ -216,7 +191,7 @@ impl Config<'_> {
     pub fn integer_cstr(&self, key: &CStr) -> Result<Option<i32>> {
         let get = self
             .runtime
-            .api
+            .api()
             .config_get_int
             .ok_or(Error::MissingApi("config_get_int"))?;
         let mut value = 0;
@@ -230,7 +205,7 @@ impl Config<'_> {
         let key = CString::new(key)?;
         let get = self
             .runtime
-            .api
+            .api()
             .config_get_cstring
             .ok_or(Error::MissingApi("config_get_cstring"))?;
         // SAFETY: the native pointer is borrowed from the open configuration.
@@ -251,7 +226,7 @@ impl Config<'_> {
     pub fn string_into(&self, key: &CStr, buffer: &mut [u8]) -> Result<bool> {
         let get = self
             .runtime
-            .api
+            .api()
             .config_get_string
             .ok_or(Error::MissingApi("config_get_string"))?;
         if buffer.is_empty() {
@@ -295,7 +270,7 @@ impl Config<'_> {
         };
         let next = self
             .runtime
-            .api
+            .api()
             .config_next
             .ok_or(Error::MissingApi("config_next"))?;
         let mut entries = Vec::new();
@@ -328,18 +303,18 @@ impl Config<'_> {
     fn iterator(&self, key: &CStr, list: bool) -> Result<Option<ConfigIterator>> {
         let begin = if list {
             self.runtime
-                .api
+                .api()
                 .config_begin_list
                 .ok_or(Error::MissingApi("config_begin_list"))?
         } else {
             self.runtime
-                .api
+                .api()
                 .config_begin_map
                 .ok_or(Error::MissingApi("config_begin_map"))?
         };
         let end = self
             .runtime
-            .api
+            .api()
             .config_end
             .ok_or(Error::MissingApi("config_end"))?;
         let mut raw = RimeConfigIterator::default();

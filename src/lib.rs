@@ -48,20 +48,25 @@ pub mod errors;
 mod ffi;
 mod levers;
 mod notification;
+mod runtime;
 mod session;
 mod settings;
 mod snapshot;
 
 pub use candidates::OwnedCandidate;
-pub use config::{Config, ConfigEntry, RuntimeRef};
+pub use config::{Config, ConfigEntry};
 pub use deployer::Deployer;
 pub use engine::{Engine, EngineRuntime, MaintenanceOutcome, Schema, Traits};
 pub use notification::{
     DeployResult, DetailedNotification, DetailedNotifications, Notification, Notifications,
 };
-pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session};
+pub use runtime::RuntimeRef;
+pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session, SessionId};
 pub use settings::{SchemaDetails, SchemaSelection, SwitcherDetails, UserSettings};
-pub use snapshot::{Candidate, Commit, Composition, Context, Menu, Status};
+pub use snapshot::{
+    Candidate, CandidateView, Commit, Composition, CompositionView, Context, Menu, MenuInfo,
+    SnapshotText, Status,
+};
 
 #[cfg(test)]
 #[path = "../tests/support/native_logs.rs"]
