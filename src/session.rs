@@ -100,6 +100,24 @@ impl<'engine> Session<'engine> {
             .set_property(self.session_id, &name, &value)
     }
 
+    /// Copies the full state label from the active schema. Returns None if the
+    /// session or label is absent. The result is independent of later schema
+    /// changes.
+    pub fn state_label(&self, option: &str, enabled: bool) -> Result<Option<String>> {
+        let option = CString::new(option)?;
+        let get = self
+            .engine
+            .api()
+            .get_state_label
+            .ok_or(Error::MissingApi("get_state_label"))?;
+        // SAFETY: the label is borrowed from the active schema and copied
+        // immediately, before any further native call or schema mutation.
+        Ok(unsafe {
+            crate::ffi::native_text(self, get(self.session_id, option.as_ptr(), enabled.into()))
+                .map(|label| label.into_owned())
+        })
+    }
+
     pub fn select_schema(&self, id: &str) -> Result<()> {
         let s = CString::new(id)?;
         // SAFETY: the engine and session are live, and s remains a valid C

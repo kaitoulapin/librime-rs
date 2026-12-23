@@ -153,6 +153,93 @@ fn user_dictionaries_rejects_an_engine_without_dictionary_support()
 }
 
 #[test]
+fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dyn std::error::Error>>
+{
+    use rime_api::{EngineRuntime, MaintenanceOutcome};
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(shared.join("frontend_test.schema.yaml"), SCHEMA)?;
+    fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?
+        .set_modules(&["default"])?;
+    let mut runtime = EngineRuntime::prepare(traits, true)?;
+    assert!(!runtime.is_running());
+    assert!(matches!(
+        runtime.maintenance_and_wait(false),
+        Err(Error::EngineNotRunning)
+    ));
+    assert!(matches!(
+        Engine::new(Traits::new()),
+        Err(Error::EngineAlreadyRunning)
+    ));
+    runtime.start();
+    runtime.start(); // no duplicate initialization or notification handler
+    assert!(runtime.is_running());
+    assert_eq!(
+        runtime.maintenance_and_wait(true)?,
+        MaintenanceOutcome::Completed(Some(DeployResult::Success))
+    );
+    runtime.take_detailed_notifications();
+    // SAFETY: this test exclusively owns the initialized runtime, and the
+    // pinned SDK's API table and functions stay valid across the test.
+    let api = unsafe { &*librime_sys::rime_get_api() };
+    // SAFETY: the runtime is started, and the fixture's deployed scheme
+    // is selected using a NUL-terminated string. No competing runtime exists.
+    let id = unsafe {
+        let id = api.create_session.unwrap()();
+        assert_ne!(id, 0);
+        assert_ne!(api.select_schema.unwrap()(id, c"frontend_test".as_ptr()), 0);
+        id
+    };
+    runtime.take_detailed_notifications();
+    // SAFETY: native session is live, and both option names are NUL-terminated.
+    unsafe {
+        api.set_option.unwrap()(id, c"ascii_mode".as_ptr(), 1);
+        api.set_option.unwrap()(id, c"ascii_mode".as_ptr(), 0);
+    }
+    let events = runtime.take_detailed_notifications();
+    let ascii_events = events
+        .events
+        .iter()
+        .filter(|detail| {
+            detail.event.kind == "option" && detail.event.value.ends_with("ascii_mode")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ascii_events.len(), 2);
+    assert_eq!(ascii_events[0].event.value, "ascii_mode");
+    assert_eq!(ascii_events[0].state_label.as_deref(), Some("ASCII"));
+    assert_eq!(ascii_events[1].event.value, "!ascii_mode");
+    assert_eq!(ascii_events[1].state_label.as_deref(), Some("Local"));
+    assert!(runtime.take_notifications().events.is_empty());
+    runtime.stop();
+    runtime.stop();
+    assert!(!runtime.is_running());
+    // SAFETY: librime permits querying an expired native session ID even
+    // after stopping. It must not find the previous session.
+    assert_eq!(unsafe { api.find_session.unwrap()(id) }, 0);
+    runtime.start();
+    assert!(runtime.is_running());
+    // SAFETY: check before allocating a new session, whose native address
+    // might otherwise reuse the old opaque ID.
+    assert_eq!(unsafe { api.find_session.unwrap()(id) }, 0);
+    assert!(matches!(
+        runtime.maintenance_and_wait(false)?,
+        MaintenanceOutcome::NotStarted | MaintenanceOutcome::Completed(Some(DeployResult::Success))
+    ));
+    drop(runtime);
+    let _next = Engine::new(Traits::new())?;
+    Ok(())
+}
+
+#[test]
 fn reads_deployed_configuration_and_session_properties() -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();
     let (_root, engine) = deployed_fixture()?;

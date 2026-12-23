@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::errors::{Error, Result};
 use crate::ffi::{native_cstr, native_text, rime_api_call};
-use crate::notification::{DeployResult, NotificationState, Notifications};
+use crate::notification::{DeployResult, DetailedNotifications, NotificationState, Notifications};
 
 static ENGINE: Mutex<()> = Mutex::new(());
 
@@ -187,7 +187,157 @@ impl Default for Traits {
     }
 }
 
-/// Owns librime's process-wide engine. Sessions and their results cannot outlive it.
+/// Result of a synchronous maintenance check. An incremental check may find
+/// nothing to do; that is not a deployment failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintenanceOutcome {
+    NotStarted,
+    Completed(Option<DeployResult>),
+}
+
+/// Owns the process-wide runtime across start/stop cycles, including the
+/// notification callback allocation and the exclusive runtime guard.
+/// Use [Engine] for a continuously running input engine.
+#[derive(Debug)]
+pub struct EngineRuntime {
+    api: &'static RimeApi,
+    notifications: Arc<NotificationState>,
+    traits: Traits,
+    running: bool,
+    _exclusive: MutexGuard<'static, ()>,
+}
+
+impl EngineRuntime {
+    /// Reserves and configures librime without starting the input service.
+    ///
+    /// If capture_state_labels is true, option notifications also capture the
+    /// native label while the originating session's schema is current. No
+    /// application callback is invoked by the native notification handler.
+    pub fn prepare(mut traits: Traits, capture_state_labels: bool) -> Result<Self> {
+        let exclusive = lock_runtime()?;
+        let api = load_api(&exclusive)?;
+        validate_api(api)?;
+        let notifications = Arc::new(NotificationState::with_state_labels(
+            if capture_state_labels {
+                api.get_state_label
+            } else {
+                None
+            },
+        ));
+        // SAFETY: the exclusive guard serializes runtime access, the required
+        // API slots are validated and traits retain their native strings.
+        unsafe {
+            if !traits.modules.is_empty() {
+                // Register built-ins without applying paths or logging settings.
+                rime_api_call!(api, setup, null_mut());
+                for module in &traits.modules {
+                    if rime_api_call!(api, find_module, module.as_ptr()).is_null() {
+                        return Err(Error::UnknownModule(module.to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            rime_api_call!(api, setup, &mut traits.inner);
+        }
+        Ok(Self {
+            api,
+            notifications,
+            traits,
+            running: false,
+            _exclusive: exclusive,
+        })
+    }
+
+    /// Starts the service and registers its notification handler. Idempotent
+    /// if the same runtime is already running. Previously closed sessions
+    /// are never restored.
+    pub fn start(&mut self) {
+        if self.running {
+            return;
+        }
+        self.notifications.clear();
+        // SAFETY: the guard exclusively owns the runtime, and the callback
+        // allocation remains stable through shutdown. Default modules can be
+        // initialized without repeating setup of the profile and log paths.
+        unsafe {
+            rime_api_call!(
+                self.api,
+                set_notification_handler,
+                NotificationState::HANDLER,
+                Arc::as_ptr(&self.notifications).cast_mut().cast()
+            );
+            let traits = if self.traits.module_ptrs.is_empty() {
+                null_mut()
+            } else {
+                &mut self.traits.inner
+            };
+            rime_api_call!(self.api, initialize, traits);
+        }
+        self.running = true;
+    }
+
+    /// Stops the service, closes all native sessions, joins the maintenance
+    /// worker and detaches the notification callback. Retains the configured
+    /// profile and exclusive runtime guard so [Self::start] can restart it.
+    /// Repeated stop calls are harmless.
+    pub fn stop(&mut self) {
+        if !self.running {
+            return;
+        }
+        // SAFETY: no sessions or configuration borrows can outlive an
+        // exclusive stop; the callback remains alive until the worker joins
+        // and detachment completes.
+        unsafe {
+            rime_api_call!(self.api, join_maintenance_thread);
+            rime_api_call!(self.api, set_notification_handler, None, null_mut());
+            rime_api_call!(self.api, finalize);
+        }
+        self.running = false;
+        self.notifications.clear();
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Runs maintenance and waits for completion. With full_check=false,
+    /// NotStarted includes the ordinary no-changes case. The native join
+    /// reports no task result, so completion may have an unknown outcome.
+    pub fn maintenance_and_wait(&mut self, full_check: bool) -> Result<MaintenanceOutcome> {
+        if !self.running {
+            return Err(Error::EngineNotRunning);
+        }
+        self.notifications.reset_deploy_result();
+        // SAFETY: exclusive access prevents other calls during maintenance.
+        unsafe {
+            if rime_api_call!(self.api, start_maintenance, c_int::from(full_check)) == 0 {
+                return Ok(MaintenanceOutcome::NotStarted);
+            }
+            rime_api_call!(self.api, join_maintenance_thread);
+        }
+        Ok(MaintenanceOutcome::Completed(
+            self.notifications.deploy_result(),
+        ))
+    }
+
+    /// Drains the same queue as [Self::take_notifications], including captured
+    /// state labels when requested at preparation time.
+    pub fn take_detailed_notifications(&self) -> DetailedNotifications {
+        self.notifications.take_detailed()
+    }
+
+    /// Drains owned notifications without state label metadata.
+    pub fn take_notifications(&self) -> Notifications {
+        self.notifications.take_pending()
+    }
+}
+impl Drop for EngineRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Owns librime's continuously running engine. Sessions and their results
+/// cannot outlive it.
 ///
 /// ```compile_fail
 /// fn bad(engine: rime_api::Engine) {
@@ -198,59 +348,27 @@ impl Default for Traits {
 /// ```
 #[derive(Debug)]
 pub struct Engine {
-    api: &'static RimeApi,
-    notifications: Arc<NotificationState>,
-    _traits: Traits,
-    _exclusive: MutexGuard<'static, ()>,
+    runtime: EngineRuntime,
 }
 
 impl Engine {
-    pub fn new(mut traits: Traits) -> Result<Self> {
-        let exclusive = lock_runtime()?;
-        let api = load_api(&exclusive)?;
-        validate_api(api)?;
-        let notifications = Arc::new(NotificationState::default());
-        // SAFETY: the exclusive guard serializes runtime access, required
-        // slots were validated, and traits and notification state stay alive.
-        unsafe {
-            if !traits.modules.is_empty() {
-                // Register built-ins without applying paths or logging settings.
-                // Some builds do this registration from setup, not at load time.
-                rime_api_call!(api, setup, null_mut());
-                for module in &traits.modules {
-                    if rime_api_call!(api, find_module, module.as_ptr()).is_null() {
-                        return Err(Error::UnknownModule(module.to_string_lossy().into_owned()));
-                    }
-                }
-            }
-            // Validation succeeded; only now apply the caller's configuration.
-            rime_api_call!(api, setup, &mut traits.inner);
-            rime_api_call!(api, initialize, &mut traits.inner);
-            rime_api_call!(
-                api,
-                set_notification_handler,
-                NotificationState::HANDLER,
-                Arc::as_ptr(&notifications).cast_mut().cast()
-            );
-        }
-        Ok(Self {
-            api,
-            notifications,
-            _traits: traits,
-            _exclusive: exclusive,
-        })
+    pub fn new(traits: Traits) -> Result<Self> {
+        let mut runtime = EngineRuntime::prepare(traits, false)?;
+        runtime.start();
+        Ok(Self { runtime })
     }
 
     pub(crate) fn api(&self) -> &RimeApi {
-        self.api
+        self.runtime.api
     }
 
     pub(crate) fn has_dictionary_module(&self) -> bool {
         // A null list uses librime's defaults. An explicit empty list has a
         // sentinel pointer and deliberately loads no built-in modules.
-        self._traits.module_ptrs.is_empty()
+        self.runtime.traits.module_ptrs.is_empty()
             || self
-                ._traits
+                .runtime
+                .traits
                 .modules
                 .iter()
                 .any(|module| matches!(module.as_bytes(), b"default" | b"dict" | b"deployer"))
@@ -267,7 +385,7 @@ impl Engine {
         };
         // SAFETY: the engine is initialized; the guard owns a fresh writable
         // output structure and will release any native allocation via Drop.
-        if unsafe { rime_api_call!(self.api, get_schema_list, &mut schemas.raw) } == 0 {
+        if unsafe { rime_api_call!(self.api(), get_schema_list, &mut schemas.raw) } == 0 {
             return Ok(Vec::new());
         }
         schemas.to_owned_schemas()
@@ -278,33 +396,20 @@ impl Engine {
     /// Events own their text and carry an optional session ID; the native
     /// handler only queues them and never runs application callbacks.
     pub fn take_notifications(&self) -> Notifications {
-        self.notifications.take_pending()
+        self.runtime.take_notifications()
     }
 
+    /// Performs a full deployment and returns the reported deployment result.
     pub fn full_deploy_and_wait(&mut self) -> DeployResult {
-        self.notifications.reset_deploy_result();
-        // SAFETY: exclusive &mut self access keeps sessions and other calls
-        // from using the engine concurrently with maintenance.
-        if unsafe { rime_api_call!(self.api, start_maintenance, 1) } == 0 {
-            return DeployResult::Failure;
+        match self.runtime.maintenance_and_wait(true) {
+            Ok(MaintenanceOutcome::Completed(Some(result))) => result,
+            _ => DeployResult::Failure,
         }
-        // SAFETY: this engine owns the maintenance worker just started above.
-        unsafe { rime_api_call!(self.api, join_maintenance_thread) };
-        self.notifications
-            .deploy_result()
-            .unwrap_or(DeployResult::Failure)
     }
-}
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        // SAFETY: sessions and snapshots cannot outlive the engine. Join the
-        // worker and unregister the callback while its context is still alive.
-        unsafe {
-            rime_api_call!(self.api, join_maintenance_thread);
-            rime_api_call!(self.api, set_notification_handler, None, null_mut());
-            rime_api_call!(self.api, finalize);
-        }
+    /// Performs an incremental maintenance check and waits if work starts.
+    pub fn incremental_maintenance_and_wait(&mut self) -> Result<MaintenanceOutcome> {
+        self.runtime.maintenance_and_wait(false)
     }
 }
 
@@ -367,7 +472,7 @@ impl Drop for SchemaList<'_> {
     fn drop(&mut self) {
         // SAFETY: self owns the native list or an empty zero-initialized list;
         // free_schema_list accepts either and the engine still lives.
-        unsafe { rime_api_call!(self.engine.api, free_schema_list, &mut self.raw) };
+        unsafe { rime_api_call!(self.engine.api(), free_schema_list, &mut self.raw) };
     }
 }
 
@@ -414,8 +519,8 @@ mod tests {
             }
 
             (
-                read_path(engine.api.get_shared_data_dir_s.unwrap()),
-                read_path(engine.api.get_user_data_dir_s.unwrap()),
+                read_path(engine.api().get_shared_data_dir_s.unwrap()),
+                read_path(engine.api().get_user_data_dir_s.unwrap()),
             )
         }
 

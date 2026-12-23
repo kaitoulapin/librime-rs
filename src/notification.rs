@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::os::raw::{c_char, c_void};
+use std::os::raw::{c_char, c_int, c_void};
 use std::sync::Mutex;
 
 use librime_sys::{RimeNotificationHandler, RimeSessionId};
@@ -37,23 +37,62 @@ pub struct Notifications {
     pub dropped: usize,
 }
 
+/// Notification with an optional label captured from the originating schema.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DetailedNotification {
+    pub event: Notification,
+    pub state_label: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct DetailedNotifications {
+    pub events: VecDeque<DetailedNotification>,
+    pub dropped: usize,
+}
+
+type StateLabelLookup = unsafe extern "C" fn(RimeSessionId, *const c_char, c_int) -> *const c_char;
+
 #[derive(Debug, Default)]
 pub(crate) struct NotificationState {
+    state_label: Option<StateLabelLookup>,
     inner: Mutex<NotificationData>,
 }
 
 #[derive(Debug, Default)]
 struct NotificationData {
-    pending: Notifications,
+    pending: DetailedNotifications,
     deploy_result: Option<DeployResult>,
 }
 
 impl NotificationState {
     pub(crate) const HANDLER: RimeNotificationHandler = Some(notification_handler);
 
-    pub(crate) fn take_pending(&self) -> Notifications {
+    pub(crate) fn with_state_labels(state_label: Option<StateLabelLookup>) -> Self {
+        Self {
+            state_label,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn take_detailed(&self) -> DetailedNotifications {
         let mut state = mutex_lock!(self.inner);
         std::mem::take(&mut state.pending)
+    }
+
+    pub(crate) fn take_pending(&self) -> Notifications {
+        let detailed = self.take_detailed();
+        Notifications {
+            events: detailed
+                .events
+                .into_iter()
+                .map(|detail| detail.event)
+                .collect(),
+            dropped: detailed.dropped,
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        *mutex_lock!(self.inner) = NotificationData::default();
     }
 
     pub(crate) fn reset_deploy_result(&self) {
@@ -103,6 +142,26 @@ extern "C" fn notification_handler(
         kind: kind.into_owned(),
         value: value.into_owned(),
     };
+    // State labels can change with the schema. For an opt-in consumer,
+    // copy the full label during this synchronous option notification.
+    // Native option notifications originate on the session owner thread;
+    // deployment notifications (session 0) never perform a session lookup.
+    let state_label = if event.kind == "option" && session_id != 0 {
+        state.state_label.and_then(|lookup| {
+            let enabled = !event.value.starts_with('!');
+            // SAFETY: message_value is a live C string from librime. Skip
+            // precisely the optional leading !; the label is copied before
+            // any subsequent native call or schema change.
+            unsafe {
+                let option = message_value.add(usize::from(!enabled));
+                native_text(state, lookup(session_id, option, enabled.into()))
+                    .map(|label| label.into_owned())
+            }
+        })
+    } else {
+        None
+    };
+    let detail = DetailedNotification { event, state_label };
     // No application code runs here: librime can still hold its own lock.
     let mut state = mutex_lock!(state.inner);
     if let Some(result) = deploy_result {
@@ -112,7 +171,7 @@ extern "C" fn notification_handler(
         state.pending.events.pop_front();
         state.pending.dropped = state.pending.dropped.saturating_add(1);
     }
-    state.pending.events.push_back(event);
+    state.pending.events.push_back(detail);
 }
 
 #[cfg(test)]
@@ -155,14 +214,14 @@ mod tests {
         let state = mutex_lock!(state.inner);
         assert_eq!(state.deploy_result, Some(DeployResult::Success));
         assert_eq!(
-            state.pending.events[0],
+            state.pending.events[0].event,
             Notification {
                 session_id: Some(42),
                 kind: "option".into(),
                 value: "ascii_mode".into(),
             }
         );
-        assert_eq!(state.pending.events[1].session_id, None);
+        assert_eq!(state.pending.events[1].event.session_id, None);
     }
 
     #[test]
@@ -177,6 +236,6 @@ mod tests {
         assert_eq!(state.deploy_result, Some(DeployResult::Success));
         assert_eq!(state.pending.dropped, 1);
         assert_eq!(state.pending.events.len(), MAX_PENDING_NOTIFICATIONS);
-        assert_eq!(state.pending.events[0].session_id, Some(1));
+        assert_eq!(state.pending.events[0].event.session_id, Some(1));
     }
 }

@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum Error {
     #[error("a Rime engine is already running")]
     EngineAlreadyRunning,
+    #[error("the Rime runtime is not running")]
+    EngineNotRunning,
     #[error("the native librime API table is null or too small for this binding")]
     IncompatibleApi,
     #[error("the native librime API is missing the `{0}` function")]
