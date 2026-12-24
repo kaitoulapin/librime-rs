@@ -57,6 +57,10 @@ impl SessionPool {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
+    }
+
     #[inline]
     pub(crate) fn native_id(&self, id: SessionId) -> SessionId {
         self.entries.borrow().get(&id).map_or(0, |entry| entry.id)

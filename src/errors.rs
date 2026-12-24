@@ -8,6 +8,8 @@ pub enum Error {
     EngineAlreadyRunning,
     #[error("the Rime runtime is not running")]
     EngineNotRunning,
+    #[error("cannot deploy a configuration while Rime sessions are active")]
+    ActiveSessions,
     #[error("the native librime API table is null or too small for this binding")]
     IncompatibleApi,
     #[error("the native librime API is missing the `{0}` function")]

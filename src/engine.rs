@@ -138,9 +138,13 @@ setter_fn_impl!(staging_dir, set_staging_dir);
 
 impl Traits {
     pub(crate) fn settings_user_dir(&self) -> Option<&std::path::Path> {
+        self.settings_dir("user_data_dir")
+    }
+
+    fn settings_dir(&self, key: &str) -> Option<&std::path::Path> {
         self.resources
             .iter()
-            .find(|(name, _)| *name == "user_data_dir")
+            .find(|(name, _)| *name == key)
             .and_then(|(_, value)| value.to_str().ok())
             .map(std::path::Path::new)
     }
@@ -346,6 +350,44 @@ impl EngineRuntime {
         ))
     }
 
+    /// Returns the explicitly configured shared and user data directories.
+    /// If either was omitted, returns None rather than guessing native defaults.
+    pub fn configured_data_dirs(&self) -> Option<(&std::path::Path, &std::path::Path)> {
+        Some((
+            self.traits.settings_dir("shared_data_dir")?,
+            self.traits.settings_user_dir()?,
+        ))
+    }
+
+    /// Synchronously compiles a configuration resource before opening sessions.
+    /// The version key is passed to librime's configuration update task.
+    /// Returns the native task status; refuses calls with live owned sessions.
+    pub fn deploy_config_file(&mut self, file: &str, version_key: &str) -> Result<bool> {
+        if !self.running {
+            return Err(Error::EngineNotRunning);
+        }
+        if !self.sessions.is_empty() {
+            return Err(Error::ActiveSessions);
+        }
+        let initialize = self
+            .api
+            .deployer_initialize
+            .ok_or(Error::MissingApi("deployer_initialize"))?;
+        let deploy = self
+            .api
+            .deploy_config_file
+            .ok_or(Error::MissingApi("deploy_config_file"))?;
+        let file = CString::new(file)?;
+        let key = CString::new(version_key)?;
+        // SAFETY: this exclusive runtime owns no live sessions or config borrows.
+        // Join maintenance before loading the built-in deployer modules without
+        // changing configured paths. Both strings live through the synchronous call.
+        Ok(unsafe {
+            rime_api_call!(self.api, join_maintenance_thread);
+            initialize(null_mut());
+            deploy(file.as_ptr(), key.as_ptr())
+        } != 0)
+    }
     /// Drains the same queue as [Self::take_notifications], including captured
     /// state labels when requested at preparation time.
     pub fn take_detailed_notifications(&self) -> DetailedNotifications {

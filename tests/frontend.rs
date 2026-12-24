@@ -802,3 +802,51 @@ fn customization_keys_and_removal_preserve_inherited_values()
     );
     Ok(())
 }
+
+#[test]
+fn running_runtime_compiles_frontend_only_without_sessions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(shared.join("frontend_test.schema.yaml"), SCHEMA)?;
+    fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
+    fs::write(
+        shared.join("extra.yaml"),
+        "config_version: '1.0'\nfixture: true\n",
+    )?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut runtime = rime_api::EngineRuntime::prepare(traits, false)?;
+    assert_eq!(
+        runtime.configured_data_dirs(),
+        Some((shared.as_path(), user.as_path()))
+    );
+    assert!(matches!(
+        runtime.deploy_config_file("extra.yaml", "config_version"),
+        Err(Error::EngineNotRunning)
+    ));
+    runtime.start();
+    runtime.maintenance_and_wait(false)?;
+    let session = runtime.runtime_ref()?.create_session_id()?;
+    assert!(matches!(
+        runtime.deploy_config_file("extra.yaml", "config_version"),
+        Err(Error::ActiveSessions)
+    ));
+    runtime.runtime_ref()?.destroy_session(session)?;
+    assert!(matches!(
+        runtime.deploy_config_file("extra\0.yaml", "config_version"),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(runtime.deploy_config_file("extra.yaml", "config_version")?);
+    assert!(user.join("build/extra.yaml").is_file());
+    let config = runtime.runtime_ref()?.open_config("extra")?.unwrap();
+    assert_eq!(config.boolean("fixture")?, Some(true));
+    Ok(())
+}
