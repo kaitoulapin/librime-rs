@@ -14,7 +14,7 @@ categories = ["api-bindings"]
 name = "rime_api"
 
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.5" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.6" }
 thiserror = "2.0.21"
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 

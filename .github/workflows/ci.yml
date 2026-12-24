@@ -11,12 +11,24 @@ jobs:
   lint:
     name: Lint
     runs-on: windows-latest
-    env:
-      LIBRIME_SYS_MODE: prebuilt
+    outputs:
+      source_revision: ${{ steps.source.outputs.revision }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Resolve Rabbit HEAD
+        id: source
+        shell: pwsh
+        run: |
+          $head = git ls-remote --exit-code https://github.com/kaitoulapin/librime.git refs/heads/rabbit
+          if ($LASTEXITCODE -ne 0 -or $head -notmatch '^([0-9a-f]{40})\s+refs/heads/rabbit$') {
+            throw "Could not resolve Rabbit HEAD"
+          }
+          $revision = $Matches[1]
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+          "LIBRIME_SYS_SOURCE_REF=$revision" >> $env:GITHUB_ENV
+          Write-Host "Testing Rabbit $revision"
       - name: Install Rust lint tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check formatting
@@ -34,22 +46,20 @@ jobs:
     name: Test (${{ matrix.name }})
     needs: lint
     runs-on: ${{ matrix.runner }}
+    # macOS runner availability must not gate the supported checks.
+    continue-on-error: ${{ matrix.name == 'macos-aarch64' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: windows-x64
             runner: windows-latest
-            sdk_mode: prebuilt
           - name: macos-aarch64
             runner: macos-latest
-            sdk_mode: prebuilt
           - name: linux-x64
             runner: ubuntu-latest
-            # The pinned release has no Linux SDK.
-            sdk_mode: source
     env:
-      LIBRIME_SYS_MODE: ${{ matrix.sdk_mode }}
+      LIBRIME_SYS_SOURCE_REF: ${{ needs.lint.outputs.source_revision }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -120,8 +130,8 @@ jobs:
             done
             : "${LIBCLANG_PATH:?FreeBSD LLVM package did not provide libclang.so}"
 
-            # Exercise the same source fallback that a FreeBSD Cargo user gets.
-            export LIBRIME_SYS_MODE=source LIBRIME_SYS_XMAKE_TOOLCHAIN=clang
+            # Test the same immutable Rabbit revision as the other platforms.
+            export LIBRIME_SYS_SOURCE_REF=${{ needs.lint.outputs.source_revision }} LIBRIME_SYS_XMAKE_TOOLCHAIN=clang
             if [ "$(id -u)" -eq 0 ]; then
               export XMAKE_ROOT=y
             fi
