@@ -1,3 +1,4 @@
+use std::cell::UnsafeCell;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char};
 use std::marker::PhantomData;
@@ -333,6 +334,74 @@ impl<'d> UserSettings<'d> {
         Ok(())
     }
 
+    /// Copies the literal top-level keys of the persisted customization patch.
+    ///
+    /// Unlike map_keys, this reads the saved patch rather than its deployed
+    /// result. Slash-delimited patch keys are returned verbatim. Staged changes
+    /// are not included until saved.
+    pub fn customization_keys(&self) -> Result<Vec<String>> {
+        let path = self
+            .custom_path
+            .as_ref()
+            .ok_or(Error::SettingsOperation("locate customization"))?;
+        let yaml = match std::fs::read_to_string(path) {
+            Ok(yaml) => CString::new(yaml)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(Error::SettingsOperation("read existing customization")),
+        };
+        let api = self.runtime.settings_rime_api();
+        let init = api.config_init.ok_or(Error::MissingApi("config_init"))?;
+        let load = api
+            .config_load_string
+            .ok_or(Error::MissingApi("config_load_string"))?;
+        let close = api.config_close.ok_or(Error::MissingApi("config_close"))?;
+        let next = api.config_next.ok_or(Error::MissingApi("config_next"))?;
+        let mut raw = RimeConfig::default();
+        // SAFETY: raw is a fresh writable config handle. The close operation was
+        // resolved before initialization.
+        if unsafe { init(&raw mut raw) } == 0 {
+            return Err(Error::SettingsOperation("initialize customization reader"));
+        }
+        let owner = OwnedConfig {
+            raw: UnsafeCell::new(raw),
+            close,
+        };
+        // SAFETY: owner holds the live native config and yaml is NUL-terminated.
+        if unsafe { load(owner.raw.get(), yaml.as_ptr()) } == 0 {
+            return Err(Error::SettingsOperation("parse existing customization"));
+        }
+        // SAFETY: owner keeps the privately owned config live and unmodified
+        // while this iterator is used. It is dropped after the iterator.
+        let Some(mut iter) =
+            (unsafe { ConfigIterator::begin(&owner, api, owner.raw.get(), c"patch", false) })?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut keys = Vec::new();
+        // SAFETY: begin initialized the live iterator.
+        while unsafe { next(&raw mut iter.raw) } != 0 {
+            // SAFETY: copy the current borrowed key before advancing.
+            if let Some(key) = unsafe { copy_text(iter.raw.key) }? {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Removes a literal patch entry when saved, restoring the inherited value.
+    /// This does not set the effective configuration node to YAML null.
+    pub fn remove_customization(&mut self, key: &str) -> Result<()> {
+        let key = CString::new(key)?;
+        let customize = slot!(self.api, customize_item);
+        // SAFETY: the live settings and NUL-terminated key remain valid during
+        // the call. A null RimeConfig requests an empty native patch item,
+        // which librime's config writer omits from the persisted map.
+        if unsafe { customize(self.raw.as_ptr(), key.as_ptr(), null_mut()) } == 0 {
+            return Err(Error::SettingsOperation("remove customization"));
+        }
+        Ok(())
+    }
+
     /// Writes staged changes. Deploy the profile afterward to make them effective.
     pub fn save(&mut self) -> Result<()> {
         let save = slot!(self.api, save_settings);
@@ -363,6 +432,19 @@ impl Drop for UserSettings<'_> {
     fn drop(&mut self) {
         // SAFETY: this guard uniquely owns the live handle and releases it once.
         unsafe { (self.destroy)(self.raw.as_ptr()) };
+    }
+}
+
+// A separately initialized configuration owns independent native storage.
+struct OwnedConfig {
+    raw: UnsafeCell<RimeConfig>,
+    close: unsafe extern "C" fn(*mut RimeConfig) -> i32,
+}
+
+impl Drop for OwnedConfig {
+    fn drop(&mut self) {
+        // SAFETY: initialization transferred one live config to this guard.
+        unsafe { (self.close)(self.raw.get()) };
     }
 }
 

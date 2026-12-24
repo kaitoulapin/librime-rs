@@ -749,3 +749,56 @@ fn headless_deployer_waits_until_user_data_snapshot_exists()
     );
     Ok(())
 }
+
+#[test]
+fn customization_keys_and_removal_preserve_inherited_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(
+        shared.join("frontend.yaml"),
+        "config_version: '1.0'\nstyle:\n  font_point: 12\n  layout: vertical\n",
+    )?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.deploy_config_file("frontend.yaml", "config_version")?);
+    {
+        let mut settings = deployer.user_settings("frontend", "test")?;
+        assert!(settings.customization_keys()?.is_empty());
+        settings.set_string("style/font_point", "20")?;
+        settings.set_string("style/layout", "horizontal")?;
+        assert!(settings.customization_keys()?.is_empty());
+        settings.save()?;
+        assert_eq!(
+            settings.customization_keys()?,
+            ["style/font_point", "style/layout"]
+        );
+    }
+    assert!(deployer.deploy_config_file("frontend.yaml", "config_version")?);
+    {
+        let mut settings = deployer.user_settings("frontend", "test")?;
+        assert_eq!(settings.string("style/font_point")?.as_deref(), Some("20"));
+        settings.remove_customization("style/font_point")?;
+        assert_eq!(
+            settings.customization_keys()?,
+            ["style/font_point", "style/layout"]
+        );
+        settings.save()?;
+        assert_eq!(settings.customization_keys()?, ["style/layout"]);
+    }
+    assert!(deployer.deploy_config_file("frontend.yaml", "config_version")?);
+    let settings = deployer.user_settings("frontend", "test")?;
+    assert_eq!(settings.string("style/font_point")?.as_deref(), Some("12"));
+    assert_eq!(
+        settings.string("style/layout")?.as_deref(),
+        Some("horizontal")
+    );
+    Ok(())
+}
