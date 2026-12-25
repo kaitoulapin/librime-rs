@@ -449,6 +449,32 @@ impl Engine {
                 .any(|module| matches!(module.as_bytes(), b"default" | b"dict" | b"deployer"))
     }
 
+    /// Copies the version string reported by the linked librime library.
+    /// A missing API slot returns an error. A null string returns `None`.
+    pub fn version(&self) -> Result<Option<String>> {
+        let get = self
+            .api()
+            .get_version
+            .ok_or(Error::MissingApi("get_version"))?;
+        // SAFETY: librime returns a static NUL-terminated version string.
+        // native_text also accepts null and we copy the text before returning.
+        Ok(unsafe { native_text(self, get()) }.map(|version| version.into_owned()))
+    }
+
+    /// Returns the explicitly configured shared and user data directories,
+    /// or `None` if either directory was omitted from [Traits].
+    pub fn configured_data_dirs(&self) -> Option<(&std::path::Path, &std::path::Path)> {
+        self.runtime.configured_data_dirs()
+    }
+
+    /// Synchronously compiles one configuration resource, such as `weasel.yaml`,
+    /// using the supplied version key (usually `config_version`).
+    /// Returns the native task status. Close sessions before calling or the
+    /// operation returns [Error::ActiveSessions].
+    pub fn deploy_config_file(&mut self, file: &str, version_key: &str) -> Result<bool> {
+        self.runtime.deploy_config_file(file, version_key)
+    }
+
     /// Returns the selectable schemes from the deployed configuration.
     ///
     /// An absent or empty native schema list yields an empty vector. Each

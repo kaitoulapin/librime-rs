@@ -919,6 +919,36 @@ fn customization_keys_and_removal_preserve_inherited_values()
 }
 
 #[test]
+fn engine_reports_its_profile_and_deploys_a_configuration() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _logs = native_logs::NativeLogCapture::start();
+    let (root, mut engine) = deployed_fixture()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    assert_eq!(
+        engine.configured_data_dirs(),
+        Some((shared.as_path(), user.as_path()))
+    );
+    let version = engine.version()?.expect("librime version");
+    fs::write(
+        shared.join("extra.yaml"),
+        "config_version: '1.0'\nratio: 0.5\n",
+    )?;
+    assert!(matches!(
+        engine.deploy_config_file("bad\0.yaml", "config_version"),
+        Err(Error::CStringNul(_))
+    ));
+    assert!(engine.deploy_config_file("extra.yaml", "config_version")?);
+    assert_eq!(
+        engine.open_config("extra")?.unwrap().double("ratio")?,
+        Some(0.5)
+    );
+    drop(engine);
+    assert!(!version.is_empty());
+    Ok(())
+}
+
+#[test]
 fn running_runtime_compiles_frontend_only_without_sessions()
 -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();
