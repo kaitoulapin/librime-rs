@@ -768,6 +768,7 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
         .set_user_data_dir(user.to_str().unwrap())?;
     let mut deployer = Deployer::new(traits)?;
     assert!(deployer.deploy_workspace()?);
+    assert!(deployer.user_id()?.is_some_and(|id| !id.is_empty()));
     assert!(deployer.deploy_config_file("weasel.yaml", "config_version")?);
     let config = user.join("build/weasel.yaml");
     assert!(fs::read_to_string(&config)?.contains("font_point: 12"));
@@ -840,7 +841,16 @@ fn headless_deployer_waits_until_user_data_snapshot_exists()
         .set_shared_data_dir(shared.to_str().unwrap())?
         .set_user_data_dir(user.to_str().unwrap())?;
     let mut deployer = Deployer::new(traits)?;
+    assert_eq!(deployer.user_id()?, None);
+    assert_eq!(deployer.sync_dir()?, None);
+    let dirs = deployer.data_dirs()?;
+    assert_eq!(dirs.shared, shared);
+    assert_eq!(dirs.user, user);
+    assert_eq!(dirs.staging, user.join("build"));
+    assert_eq!(dirs.prebuilt, shared.join("build"));
     assert!(deployer.update_installation());
+    assert_eq!(deployer.sync_dir()?, Some(user.join("sync")));
+    assert_eq!(deployer.user_id()?.as_deref(), Some("api-sync-test"));
     assert_eq!(deployer.import_user_dictionary("seed", &input)?, 1);
     let snapshot = user.join("sync/api-sync-test/seed.userdb.txt");
     assert_eq!(
@@ -975,6 +985,9 @@ fn engine_reports_its_profile_and_deploys_a_configuration() -> Result<(), Box<dy
         Some((shared.as_path(), user.as_path()))
     );
     let version = engine.version()?.expect("librime version");
+    let dirs = engine.data_dirs()?;
+    assert_eq!(dirs.shared, shared);
+    assert_eq!(dirs.user, user);
     fs::write(
         shared.join("extra.yaml"),
         "config_version: '1.0'\nratio: 0.5\n",
@@ -1012,8 +1025,13 @@ fn running_runtime_compiles_frontend_only_without_sessions()
     let mut traits = Traits::new();
     traits
         .set_shared_data_dir(shared.to_str().unwrap())?
-        .set_user_data_dir(user.to_str().unwrap())?;
+        .set_user_data_dir(user.to_str().unwrap())?
+        .set_prebuilt_data_dir(shared.join("custom-prebuilt").to_str().unwrap())?
+        .set_staging_dir(user.join("custom-staging").to_str().unwrap())?;
     let mut runtime = rime_api::EngineRuntime::prepare(traits, false)?;
+    let dirs = runtime.data_dirs()?;
+    assert_eq!(dirs.prebuilt, shared.join("custom-prebuilt"));
+    assert_eq!(dirs.staging, user.join("custom-staging"));
     assert_eq!(
         runtime.configured_data_dirs(),
         Some((shared.as_path(), user.as_path()))
@@ -1035,7 +1053,7 @@ fn running_runtime_compiles_frontend_only_without_sessions()
         Err(Error::CStringNul(_))
     ));
     assert!(runtime.deploy_config_file("extra.yaml", "config_version")?);
-    assert!(user.join("build/extra.yaml").is_file());
+    assert!(user.join("custom-staging/extra.yaml").is_file());
     let config = runtime.runtime_ref()?.open_config("extra")?.unwrap();
     assert_eq!(config.boolean("fixture")?, Some(true));
     Ok(())

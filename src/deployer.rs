@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::MutexGuard;
@@ -19,6 +19,7 @@ use crate::ffi::rime_api_call;
 pub struct Deployer {
     api: &'static RimeApi,
     _traits: Traits,
+    installation_loaded: bool,
     _exclusive: MutexGuard<'static, ()>,
 }
 
@@ -49,6 +50,7 @@ impl Deployer {
         Ok(Self {
             api,
             _traits: traits,
+            installation_loaded: false,
             _exclusive: exclusive,
         })
     }
@@ -59,7 +61,9 @@ impl Deployer {
     /// user directory.
     pub fn update_installation(&mut self) -> bool {
         // SAFETY: the headless runtime is live and run_task was validated.
-        unsafe { rime_api_call!(self.api, run_task, c"installation_update".as_ptr()) != 0 }
+        self.installation_loaded =
+            unsafe { rime_api_call!(self.api, run_task, c"installation_update".as_ptr()) != 0 };
+        self.installation_loaded
     }
 
     /// Synchronously deploys the workspace and prepares the selected schemes.
@@ -70,7 +74,8 @@ impl Deployer {
     pub fn deploy_workspace(&mut self) -> Result<bool> {
         let deploy = self.api.deploy.ok_or(Error::MissingApi("deploy"))?;
         // SAFETY: the process-wide headless deployer is live and exclusive.
-        Ok(unsafe { deploy() } != 0)
+        self.installation_loaded = unsafe { deploy() } != 0;
+        Ok(self.installation_loaded)
     }
 
     /// Synchronously builds all `*.schema.yaml` files in the shared data directory,
@@ -193,35 +198,59 @@ impl Deployer {
         self.api
     }
 
+    /// Reads the effective [crate::DataDirectories], including native defaults.
+    /// See [crate::EngineRuntime::data_dirs] for errors.
+    pub fn data_dirs(&self) -> Result<crate::DataDirectories> {
+        crate::DataDirectories::read(self.api)
+    }
+
+    /// Returns the sync root shared by installations. Returns `None` until
+    /// [Self::update_installation] or [Self::deploy_workspace] succeeds.
+    /// See [crate::EngineRuntime::data_dirs] for path errors.
+    pub fn sync_dir(&self) -> Result<Option<PathBuf>> {
+        if !self.installation_loaded {
+            return Ok(None);
+        }
+        crate::directories::directory(self.api.get_sync_dir_s, "get_sync_dir_s").map(Some)
+    }
+
+    /// Copies the current installation ID. Returns `None` until a successful
+    /// [Self::update_installation] or [Self::deploy_workspace] on this deployer,
+    /// or if the native ID is absent or empty. Invalid UTF-8 returns an error.
+    pub fn user_id(&self) -> Result<Option<String>> {
+        // The native singleton can retain another profile's ID across finalize.
+        if !self.installation_loaded {
+            return Ok(None);
+        }
+        let get = self
+            .api
+            .get_user_id
+            .ok_or(Error::MissingApi("get_user_id"))?;
+        // SAFETY: the exclusive deployer keeps the native installation alive.
+        let ptr = unsafe { get() };
+        // SAFETY: the nullable ID points into the deployer's terminated string.
+        // Copy it before another installation update can replace that storage.
+        let id = unsafe { crate::ffi::native_cstr(self, ptr) };
+        id.filter(|id| !id.is_empty())
+            .map(|id| id.to_str().map(str::to_owned).map_err(Error::InvalidUserId))
+            .transpose()
+    }
+
     /// Returns the sync directory for this installation without creating it.
     ///
     /// Call [Self::update_installation] first to load the configured sync
     /// directory and installation ID. An empty, truncated or non-UTF-8 path
     /// returns an error.
     pub fn user_sync_directory(&self) -> Result<PathBuf> {
-        let get_dir = self
+        let get = self
             .api
             .get_user_data_sync_dir
             .ok_or(Error::MissingApi("get_user_data_sync_dir"))?;
-        // The native strncpy-style getter can omit the NUL on truncation.
-        // Retry with a larger buffer and cap at the Windows extended path
-        // limit in UTF-8 bytes (plus terminator).
-        for size in [1024, 4096, 16_384, 131_072] {
-            let mut buf = vec![0; size];
-            // SAFETY: the deployer is live and the buffer is writable for
-            // exactly the size supplied to the native getter.
-            unsafe { get_dir(buf.as_mut_ptr().cast(), buf.len()) };
-            if let Ok(path) = CStr::from_bytes_until_nul(&buf) {
-                if path.is_empty() {
-                    break;
-                }
-                return Ok(path
-                    .to_str()
-                    .map_err(Error::InvalidUserSyncDirectoryUtf8)?
-                    .into());
-            }
-        }
-        Err(Error::InvalidUserSyncDirectory)
+        crate::directories::read_directory(get, Error::InvalidUserSyncDirectory, |path| {
+            path.to_str()
+                .map(PathBuf::from)
+                .map_err(Error::InvalidUserSyncDirectoryUtf8)
+        })
     }
 
     /// Lists user dictionary names without opening the dictionaries.

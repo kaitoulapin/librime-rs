@@ -43,6 +43,7 @@
 mod candidates;
 mod config;
 mod deployer;
+mod directories;
 mod engine;
 pub mod errors;
 mod ffi;
@@ -56,6 +57,7 @@ mod snapshot;
 pub use candidates::OwnedCandidate;
 pub use config::{Config, ConfigEntry};
 pub use deployer::Deployer;
+pub use directories::DataDirectories;
 pub use engine::{Engine, EngineRuntime, MaintenanceOutcome, Schema, Traits};
 pub use notification::{
     DeployResult, DetailedNotification, DetailedNotifications, Notification, Notifications,

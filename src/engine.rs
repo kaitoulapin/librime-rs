@@ -350,6 +350,13 @@ impl EngineRuntime {
         ))
     }
 
+    /// Reads the effective [crate::DataDirectories], including native defaults.
+    /// Returns an error for a missing getter, empty path, unsupported encoding
+    /// or path that does not fit a 128 KiB buffer including its terminator.
+    pub fn data_dirs(&self) -> Result<crate::DataDirectories> {
+        crate::DataDirectories::read(self.api)
+    }
+
     /// Returns the explicitly configured shared and user data directories.
     /// If either was omitted, returns None rather than guessing native defaults.
     pub fn configured_data_dirs(&self) -> Option<(&std::path::Path, &std::path::Path)> {
@@ -459,6 +466,13 @@ impl Engine {
         // SAFETY: librime returns a static NUL-terminated version string.
         // native_text also accepts null and we copy the text before returning.
         Ok(unsafe { native_text(self, get()) }.map(|version| version.into_owned()))
+    }
+
+    /// Reads the effective [crate::DataDirectories], including defaults. See
+    /// [EngineRuntime::data_dirs] for errors and [Self::configured_data_dirs]
+    /// for the original explicitly configured paths.
+    pub fn data_dirs(&self) -> Result<crate::DataDirectories> {
+        self.runtime.data_dirs()
     }
 
     /// Returns the explicitly configured shared and user data directories,

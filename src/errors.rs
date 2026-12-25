@@ -40,6 +40,16 @@ pub enum Error {
     InvalidUserSyncDirectory,
     #[error("the Rime user sync directory is not valid UTF-8: {0}")]
     InvalidUserSyncDirectoryUtf8(#[source] std::str::Utf8Error),
+    #[error("the Rime installation ID is not valid UTF-8: {0}")]
+    InvalidUserId(#[source] std::str::Utf8Error),
+    #[error("librime {0} returned an empty directory or exceeded the 128 KiB read limit")]
+    InvalidDirectory(&'static str),
+    #[error("librime {operation} returned a path that is not valid UTF-8: {source}")]
+    InvalidNativePath {
+        operation: &'static str,
+        #[source]
+        source: std::str::Utf8Error,
+    },
     #[error("librime could not {0}")]
     SettingsOperation(&'static str),
     #[error("invalid Rime scheme selection: {0}")]

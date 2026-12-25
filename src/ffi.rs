@@ -12,6 +12,23 @@ macro_rules! rime_api_call {
 
 pub(crate) use rime_api_call;
 
+// librime uses filesystem::path::string() here. Preserve Unix path bytes
+// exactly. Elsewhere, never construct a file name with replacement characters.
+pub(crate) fn native_path(path: &CStr, operation: &'static str) -> Result<std::path::PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let _ = operation;
+        Ok(std::ffi::OsStr::from_bytes(path.to_bytes()).into())
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_str()
+            .map(std::path::PathBuf::from)
+            .map_err(|source| Error::InvalidNativePath { operation, source })
+    }
+}
+
 // librime's strncpy-style getters report presence even when the terminator
 // didn't fit. Decode only after a complete read so a split UTF-8 sequence
 // at the buffer boundary never looks like invalid input.
@@ -58,6 +75,24 @@ pub(crate) unsafe fn native_text(owner: &impl Sized, ptr: *const c_char) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_paths_never_substitute_replacement_characters() {
+        let path = native_path(c"bad\xff", "test");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(path.unwrap().as_os_str().as_bytes(), b"bad\xff");
+        }
+        #[cfg(not(unix))]
+        assert!(matches!(
+            path,
+            Err(Error::InvalidNativePath {
+                operation: "test",
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn unterminated_native_string_stops_at_the_read_limit() {
