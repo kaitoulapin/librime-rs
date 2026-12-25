@@ -64,7 +64,7 @@ explain the scope.
 | `run_task` | `Deployer::update_installation` runs the installation update only. |
 | `get_shared_data_dir_s`, `get_user_data_dir_s`, `get_prebuilt_data_dir_s`, `get_staging_dir_s` | `data_dirs` on `Engine`, `EngineRuntime` and `Deployer` includes native defaults. |
 | `get_sync_dir_s`, `get_user_id` | `Deployer::sync_dir` and `user_id` report the sync root and installation ID after installation update or workspace deployment. |
-| `get_user_data_sync_dir` | `Deployer::user_sync_directory` returns the installation-specific directory. |
+| `get_user_data_sync_dir` | `Deployer::user_sync_directory` and dictionary backup require a successful installation update or workspace deployment on the current deployer. |
 
 </details>
 

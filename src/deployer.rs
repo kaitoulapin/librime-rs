@@ -147,8 +147,9 @@ impl Deployer {
 
     /// Backs up a named user dictionary and returns the snapshot path.
     ///
-    /// Call [Self::update_installation] first to load the profile's configured
-    /// sync directory and installation ID. The dictionary must not be open in
+    /// Returns [Error::InstallationNotLoaded] before touching the dictionary
+    /// if neither [Self::update_installation] nor [Self::deploy_workspace] has
+    /// successfully loaded this installation. The dictionary must not be open in
     /// another process. If its user ID differs from the current installation,
     /// librime can update the source database's metadata before backing it up.
     /// This may replace an existing snapshot.
@@ -238,10 +239,14 @@ impl Deployer {
 
     /// Returns the sync directory for this installation without creating it.
     ///
-    /// Call [Self::update_installation] first to load the configured sync
-    /// directory and installation ID. An empty, truncated or non-UTF-8 path
-    /// returns an error.
+    /// Returns [Error::InstallationNotLoaded] until [Self::update_installation]
+    /// or [Self::deploy_workspace] succeeds on this deployer. An empty,
+    /// truncated or non-UTF-8 path returns an error.
     pub fn user_sync_directory(&self) -> Result<PathBuf> {
+        // The native singleton can still point at the previous installation.
+        if !self.installation_loaded {
+            return Err(Error::InstallationNotLoaded);
+        }
         let get = self
             .api
             .get_user_data_sync_dir

@@ -30,6 +30,10 @@ pub enum Error {
     InvalidUserDictionaryName(#[source] std::str::Utf8Error),
     #[error("invalid Rime user dictionary name: {0:?}")]
     InvalidUserDictionaryId(String),
+    #[error(
+        "Rime installation information is unavailable. Run update_installation or deploy_workspace successfully before using the installation's sync directory"
+    )]
+    InstallationNotLoaded,
     #[error("failed to back up Rime user dictionary {0:?}")]
     UserDictionaryBackupFailed(String),
     #[error("a Rime user dictionary file path must be non-empty UTF-8: {0:?}")]

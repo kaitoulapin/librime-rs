@@ -670,6 +670,49 @@ fn headless_deployer_owns_the_runtime_and_lists_user_dictionaries()
 }
 
 #[test]
+fn backup_cannot_use_a_previous_installations_sync_directory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let first = root.0.join("first");
+    let second = root.0.join("second");
+    let open = |user: &std::path::Path| {
+        let mut traits = Traits::new();
+        traits
+            .set_shared_data_dir(root.0.to_str().unwrap())?
+            .set_user_data_dir(user.to_str().unwrap())?;
+        Deployer::new(traits)
+    };
+    let input = root.0.join("seed.tsv");
+    fs::write(&input, "local\ta\t2\n")?;
+    let mut deployer = open(&second)?;
+    assert!(deployer.update_installation());
+    assert_eq!(deployer.import_user_dictionary("seed", &input)?, 1);
+    drop(deployer);
+
+    let mut deployer = open(&first)?;
+    assert!(deployer.update_installation());
+    let wrong_dir = deployer.user_sync_directory()?;
+    drop(deployer);
+
+    let mut deployer = open(&second)?;
+    assert!(matches!(
+        deployer.user_sync_directory(),
+        Err(Error::InstallationNotLoaded)
+    ));
+    assert!(matches!(
+        deployer.backup_user_dictionary("seed"),
+        Err(Error::InstallationNotLoaded)
+    ));
+    assert!(!wrong_dir.exists());
+    assert!(deployer.update_installation());
+    let snapshot = deployer.backup_user_dictionary("seed")?;
+    assert!(snapshot.starts_with(&second));
+    assert!(fs::read_to_string(snapshot)?.contains("local"));
+    Ok(())
+}
+
+#[test]
 fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();
     let root = TempRoot::create()?;
@@ -809,6 +852,7 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
     let mut deployer = Deployer::new(traits)?;
     assert!(deployer.deploy_workspace()?);
     assert!(deployer.user_id()?.is_some_and(|id| !id.is_empty()));
+    assert!(deployer.user_sync_directory()?.starts_with(&user));
     assert!(deployer.deploy_config_file("weasel.yaml", "config_version")?);
     let config = user.join("build/weasel.yaml");
     assert!(fs::read_to_string(&config)?.contains("font_point: 12"));
