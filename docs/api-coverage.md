@@ -48,7 +48,7 @@ explain the scope.
 | `get_schema_list`, `free_schema_list` | `Engine::schemas` |
 | `get_current_schema`, `select_schema` | `Session::current_schema_id`, `select_schema` and `RuntimeRef::current_schema_id`, `select_schema_cstr` |
 | `get_input`, `get_caret_pos`, `set_input`, `set_caret_pos` | `Session::input_state`, `set_input`, `set_caret_byte_offset` |
-| `get_state_label` | `Session::state_label` and optional notification labels |
+| `get_state_label` | `Session::state_label` and optional notification labels require scalar entries in the switch's `states` list. [Native lookup](https://github.com/kaitoulapin/librime/blob/1.19.0-xbuild.2/src/rime/switches.cc#L159-L160) can dereference null for other entries. |
 | `candidate_list_from_index`, `candidate_list_next`, `candidate_list_end` | `Session::candidates` |
 | `highlight_candidate` | `Session::highlight_candidate` checks that the full-list index exists before moving. |
 | `select_candidate`, `select_candidate_on_current_page`, `highlight_candidate_on_current_page` | Same names on `Session` |

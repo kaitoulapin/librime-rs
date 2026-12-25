@@ -218,6 +218,7 @@ impl EngineRuntime {
     /// If capture_state_labels is true, option notifications also capture the
     /// native label while the originating session's schema is current. No
     /// application callback is invoked by the native notification handler.
+    /// Label capture has the same schema requirements as [crate::Session::state_label].
     pub fn prepare(mut traits: Traits, capture_state_labels: bool) -> Result<Self> {
         let exclusive = lock_runtime()?;
         let api = load_api(&exclusive)?;

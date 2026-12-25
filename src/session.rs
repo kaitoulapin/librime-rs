@@ -110,6 +110,10 @@ impl<'engine> Session<'engine> {
     /// Copies the full state label from the active schema. Returns None if the
     /// session or label is absent. The result is independent of later schema
     /// changes.
+    ///
+    /// Use scalar values for every entry in a switch's `states` list.
+    /// A map, nested list or null entry can cause librime to dereference a
+    /// null pointer before this method receives the label.
     pub fn state_label(&self, option: &str, enabled: bool) -> Result<Option<String>> {
         let option = CString::new(option)?;
         let get = self
