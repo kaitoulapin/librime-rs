@@ -793,9 +793,38 @@ fn headless_deployer_builds_workspace_and_deploys_frontend_config()
         .unwrap();
     assert_eq!(metadata.author.as_deref(), Some("First\nSecond"));
     assert_eq!(metadata.description.as_deref(), Some("Introduction"));
+    let sources = deployer.schema_sources()?;
+    let selection = deployer.switcher_schemas()?;
+    assert_eq!(selection.enabled, ["frontend_test"]);
+    assert_eq!(sources.len(), selection.available.len());
+    for invalid in [
+        vec![],
+        vec![String::from("missing")],
+        vec![String::from("metadata"), String::from("metadata")],
+    ] {
+        assert!(matches!(
+            deployer.save_switcher_schemas(&invalid),
+            Err(Error::InvalidSchemaSelection(_))
+        ));
+    }
+    assert!(!user.join("default.custom.yaml").exists());
+    deployer.save_switcher_schemas(&selection.enabled)?;
+    assert!(fs::read_to_string(user.join("default.custom.yaml"))?.contains("frontend_test"));
 
     // A second command opens a fresh runtime and sees a newer source.
     drop(deployer);
+    let source = sources
+        .iter()
+        .find(|s| s.schema.id == "frontend_test")
+        .unwrap();
+    assert_eq!(source.version.as_deref(), Some("1.0"));
+    assert_eq!(
+        source.file_path,
+        Some(shared.join("frontend_test.schema.yaml"))
+    );
+    let extra = sources.iter().find(|s| s.schema.id == "metadata").unwrap();
+    assert_eq!(extra.version, None);
+    assert_eq!(extra.file_path, Some(shared.join("metadata.schema.yaml")));
     fs::write(
         shared.join("weasel.yaml"),
         "config_version: '1.1'\nstyle:\n  font_point: 18\n",
@@ -885,6 +914,8 @@ fn typed_customizations_are_visible_after_deployment() -> Result<(), Box<dyn std
     {
         let mut settings = deployer.user_settings("frontend", "test")?;
         assert!(!settings.is_modified()?);
+        assert_eq!(settings.map_keys("fixture/nested")?, ["alpha", "beta"]);
+        assert!(settings.map_keys("fixture/missing")?.is_empty());
         assert_eq!(settings.boolean("fixture/missing")?, None);
         assert_eq!(settings.integer("fixture/text")?, None);
         assert_eq!(settings.double("fixture/text")?, None);

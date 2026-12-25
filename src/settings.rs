@@ -38,6 +38,17 @@ pub struct SchemaDetails {
     pub description: Option<String>,
 }
 
+/// A scheme source discovered by the switcher, independent of its native list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SchemaSource {
+    /// Identifier and display name.
+    pub schema: Schema,
+    /// The source's `schema/version`, if nonempty.
+    pub version: Option<String>,
+    /// Path to the source YAML file, if reported by librime.
+    pub file_path: Option<PathBuf>,
+}
+
 /// A read-only snapshot of the installed schemes and switcher settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SwitcherDetails {
@@ -72,6 +83,35 @@ macro_rules! slot {
 }
 
 impl Deployer {
+    /// Lists scheme sources in native discovery order, including disabled
+    /// schemes. Paths identify source files, which can differ from the
+    /// compiled files. See [crate::DataDirectories] for path encoding.
+    pub fn schema_sources(&mut self) -> Result<Vec<SchemaSource>> {
+        let settings = UserSettings::load(self, "default", None)?;
+        let version = slot!(settings.api, get_schema_version);
+        let file_path = slot!(settings.api, get_schema_file_path);
+        settings.read_schema_list(true, |entry| {
+            let info = NonNull::new(entry.reserved.cast::<librime_sys::RimeSchemaInfo>())
+                .ok_or(Error::InvalidSchemaList)?;
+            let schema = copy_schema(entry)?;
+            // SAFETY: available entries borrow SchemaInfo from the live switcher.
+            let version_ptr = unsafe { version(info.as_ptr()) };
+            // SAFETY: the optional version is terminated and copied immediately.
+            let version = unsafe { copy_text(version_ptr) }?;
+            // SAFETY: the list and switcher still own the same SchemaInfo.
+            let path_ptr = unsafe { file_path(info.as_ptr()) };
+            // SAFETY: the nullable path is terminated and borrowed from settings.
+            let file_path = unsafe { crate::ffi::native_cstr(&settings, path_ptr) }
+                .map(|path| crate::ffi::native_path(path, "get_schema_file_path"))
+                .transpose()?;
+            Ok(SchemaSource {
+                schema,
+                version,
+                file_path,
+            })
+        })
+    }
+
     /// Reads the scheme catalog and the effective, deployed switcher order.
     pub fn switcher_schemas(&mut self) -> Result<SchemaSelection> {
         let settings = UserSettings::load(self, "default", None)?;

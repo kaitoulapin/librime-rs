@@ -64,7 +64,7 @@ pub use notification::{
 };
 pub use runtime::RuntimeRef;
 pub use session::{InputState, KeyEvent, KeyStatus, PageDirection, Session, SessionId};
-pub use settings::{SchemaDetails, SchemaSelection, SwitcherDetails, UserSettings};
+pub use settings::{SchemaDetails, SchemaSelection, SchemaSource, SwitcherDetails, UserSettings};
 pub use snapshot::{
     Candidate, CandidateView, Commit, Composition, CompositionView, Context, Menu, MenuInfo,
     SnapshotText, Status,
