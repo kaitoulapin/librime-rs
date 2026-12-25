@@ -16,6 +16,10 @@ pub enum Error {
     MissingApi(&'static str),
     #[error("unknown Rime module: {0}")]
     UnknownModule(String),
+    #[error(
+        "Rime sessions and schema lists require the core module. Include \"default\", \"core\", or \"deployer\" in Traits::set_modules"
+    )]
+    MissingCoreModule,
     #[error("the native librime levers API is unavailable or lacks the requested operation")]
     IncompatibleLeversApi,
     #[error(

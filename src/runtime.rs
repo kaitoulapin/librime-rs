@@ -58,6 +58,7 @@ impl<'a> RuntimeRef<'a> {
     /// maintenance and finalization. This adapter does not initialize or
     /// finalize the process-wide runtime. External hosts own their native
     /// session identities and must prevent use after destruction or address reuse.
+    /// They must load core before allowing session creation.
     pub unsafe fn from_api(api: &'a RimeApi) -> Self {
         Self {
             api,
@@ -79,6 +80,7 @@ impl<'a> RuntimeRef<'a> {
     /// table must be valid and immutable for 'a. The host must keep the
     /// runtime live, serialize all calls, and prevent finalization until all
     /// borrowed handles and snapshots are released.
+    /// The host must load core before allowing session creation.
     pub unsafe fn from_raw(table: *const c_void) -> Result<Self> {
         let api = table.cast::<librime_sys::RimeApi>();
         if api.is_null() {
@@ -128,6 +130,7 @@ impl<'a> RuntimeRef<'a> {
     /// Call [Self::destroy_session] to release one early. The unsafe foreign
     /// adapter instead uses the host's native IDs and ownership contract.
     /// For ordinary applications prefer [crate::Engine::create_session].
+    /// A Rust-owned runtime returns [Error::MissingCoreModule] if core is absent.
     #[inline]
     pub fn create_session_id(self) -> Result<SessionId> {
         if let Some(sessions) = self.sessions {

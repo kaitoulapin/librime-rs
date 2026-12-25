@@ -165,9 +165,9 @@ impl Traits {
     }
 
     /// Replaces the native default module list. Omit this call to use the defaults.
-    /// An empty list loads no startup modules; include `"default"` to load the
-    /// core modules when specifying a custom list. Unknown names are rejected by
-    /// [Engine::new]. Names with an interior NUL byte are rejected here.
+    /// An empty list loads no startup modules. Include `"default"`, `"core"`
+    /// or `"deployer"` to create sessions and list schemas at startup.
+    /// [Engine::new] rejects unknown names. This setter rejects interior NULs.
     pub fn set_modules(&mut self, modules: &[&str]) -> Result<&mut Self> {
         let names = modules
             .iter()
@@ -182,6 +182,15 @@ impl Traits {
         self.module_ptrs = pointers;
         self.inner.modules = self.module_ptrs.as_mut_ptr();
         Ok(self)
+    }
+
+    fn includes_builtin(&self, name: &[u8]) -> bool {
+        // Both built-in groups load core and dict. A null list selects
+        // defaults, while an explicit empty list has a sentinel pointer.
+        self.module_ptrs.is_empty()
+            || self.modules.iter().any(|module| {
+                matches!(module.as_bytes(), b"default" | b"deployer") || module.as_bytes() == name
+            })
     }
 }
 
@@ -279,6 +288,7 @@ impl EngineRuntime {
             };
             rime_api_call!(self.api, initialize, traits);
         }
+        self.sessions.core_loaded = self.traits.includes_builtin(b"core");
         self.running = true;
     }
 
@@ -339,6 +349,8 @@ impl EngineRuntime {
             return Err(Error::EngineNotRunning);
         }
         self.notifications.reset_deploy_result();
+        // start_maintenance loads the deployer group even when no work starts.
+        self.sessions.core_loaded = true;
         // SAFETY: exclusive access prevents other calls during maintenance.
         unsafe {
             if rime_api_call!(self.api, start_maintenance, c_int::from(full_check)) == 0 {
@@ -390,11 +402,14 @@ impl EngineRuntime {
         // SAFETY: this exclusive runtime owns no live sessions or config borrows.
         // Join maintenance before loading the built-in deployer modules without
         // changing configured paths. Both strings live through the synchronous call.
-        Ok(unsafe {
+        let deployed = unsafe {
             rime_api_call!(self.api, join_maintenance_thread);
             initialize(null_mut());
             deploy(file.as_ptr(), key.as_ptr())
-        } != 0)
+        };
+        // The deployer group stays loaded until finalize, even on failure.
+        self.sessions.core_loaded = true;
+        Ok(deployed != 0)
     }
     /// Drains the same queue as [Self::take_notifications], including captured
     /// state labels when requested at preparation time.
@@ -446,15 +461,7 @@ impl Engine {
     }
 
     pub(crate) fn has_dictionary_module(&self) -> bool {
-        // A null list uses librime's defaults. An explicit empty list has a
-        // sentinel pointer and deliberately loads no built-in modules.
-        self.runtime.traits.module_ptrs.is_empty()
-            || self
-                .runtime
-                .traits
-                .modules
-                .iter()
-                .any(|module| matches!(module.as_bytes(), b"default" | b"dict" | b"deployer"))
+        self.runtime.traits.includes_builtin(b"dict")
     }
 
     /// Copies the version string reported by the linked librime library.
@@ -494,7 +501,9 @@ impl Engine {
     ///
     /// An absent or empty native schema list yields an empty vector. Each
     /// entry owns its strings and can outlive this engine.
+    /// Returns [Error::MissingCoreModule] if core has not been loaded.
     pub fn schemas(&self) -> Result<Vec<Schema>> {
+        self.runtime.sessions.require_core()?;
         let mut schemas = SchemaList {
             engine: self,
             raw: RimeSchemaList::default(),
@@ -604,6 +613,21 @@ mod tests {
             validate_api(&RimeApi::default()),
             Err(Error::MissingApi("setup"))
         ));
+    }
+
+    #[test]
+    fn custom_modules_distinguish_core_and_dictionary_support() {
+        let mut traits = Traits::new();
+        for (modules, core, dict) in [
+            (&["core"], true, false),
+            (&["dict"], false, true),
+            (&["default"], true, true),
+            (&["deployer"], true, true),
+        ] {
+            traits.set_modules(modules).unwrap();
+            assert_eq!(traits.includes_builtin(b"core"), core);
+            assert_eq!(traits.includes_builtin(b"dict"), dict);
+        }
     }
 
     #[test]

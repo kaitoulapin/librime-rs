@@ -20,6 +20,8 @@ pub enum KeyStatus {
 }
 
 impl Engine {
+    /// Creates an input session. Returns [Error::MissingCoreModule] if the
+    /// loaded modules omit core.
     pub fn create_session(&self) -> Result<Session<'_>> {
         let session_id = self.runtime_ref().create_session_id()?;
         Ok(Session {

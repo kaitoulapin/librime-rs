@@ -136,7 +136,7 @@ fn user_dictionaries_lists_owned_names_from_the_user_directory()
 }
 
 #[test]
-fn user_dictionaries_rejects_an_engine_without_dictionary_support()
+fn empty_module_list_rejects_operations_requiring_core_or_dict()
 -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();
     let root = TempRoot::create()?;
@@ -151,6 +151,46 @@ fn user_dictionaries_rejects_an_engine_without_dictionary_support()
         engine.user_dictionaries(),
         Err(Error::MissingDictionaryModule)
     ));
+    assert!(matches!(engine.schemas(), Err(Error::MissingCoreModule)));
+    assert!(matches!(
+        engine.create_session(),
+        Err(Error::MissingCoreModule)
+    ));
+    assert!(engine.version()?.is_some());
+    Ok(())
+}
+
+#[test]
+fn session_creation_tracks_core_across_deployment_and_restart()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("extra.yaml"), "config_version: '1.0'\n")?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?
+        .set_modules(&["dict"])?;
+    let mut runtime = rime_api::EngineRuntime::prepare(traits, false)?;
+    runtime.start();
+    assert!(matches!(
+        runtime.runtime_ref()?.create_session_id(),
+        Err(Error::MissingCoreModule)
+    ));
+    assert!(runtime.deploy_config_file("extra.yaml", "config_version")?);
+    runtime.runtime_ref()?.create_session_id()?;
+    runtime.stop();
+    runtime.start();
+    assert!(matches!(
+        runtime.runtime_ref()?.create_session_id(),
+        Err(Error::MissingCoreModule)
+    ));
+    runtime.maintenance_and_wait(false)?;
+    runtime.runtime_ref()?.create_session_id()?;
     Ok(())
 }
 

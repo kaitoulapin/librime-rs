@@ -45,6 +45,7 @@ impl Drop for NativeSession {
 
 #[derive(Debug)]
 pub(crate) struct SessionPool {
+    pub(crate) core_loaded: bool,
     notifications: Arc<NotificationState>,
     entries: RefCell<BTreeMap<SessionId, NativeSession>>,
 }
@@ -52,6 +53,7 @@ pub(crate) struct SessionPool {
 impl SessionPool {
     pub(crate) fn new(notifications: Arc<NotificationState>) -> Self {
         Self {
+            core_loaded: false,
             notifications,
             entries: RefCell::new(BTreeMap::new()),
         }
@@ -66,7 +68,17 @@ impl SessionPool {
         self.entries.borrow().get(&id).map_or(0, |entry| entry.id)
     }
 
+    pub(crate) fn require_core(&self) -> Result<()> {
+        // Both session creation and schema enumeration construct a native
+        // Schema, which dereferences the config component registered by core.
+        if !self.core_loaded {
+            return Err(Error::MissingCoreModule);
+        }
+        Ok(())
+    }
+
     pub(crate) fn create(&self, api: &RimeApi) -> Result<SessionId> {
+        self.require_core()?;
         let create = api
             .create_session
             .ok_or(Error::MissingApi("create_session"))?;
@@ -168,6 +180,9 @@ mod tests {
         };
         let state = Arc::new(NotificationState::default());
         let mut pool = SessionPool::new(state);
+        assert!(matches!(pool.create(&api), Err(Error::MissingCoreModule)));
+        assert_eq!(LIVE.load(Ordering::Relaxed), 0);
+        pool.core_loaded = true;
         let access = RuntimeRef::owned(&api, &pool);
         let old = access.create_session_id().unwrap();
         assert!(access.find_session(old).unwrap());
