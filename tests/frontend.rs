@@ -773,6 +773,59 @@ fn headless_deployer_waits_until_user_data_snapshot_exists()
 }
 
 #[test]
+fn typed_customizations_are_visible_after_deployment() -> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    fs::write(shared.join("frontend.yaml"), DEFAULT_CONFIG)?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(deployer.deploy_config_file("frontend.yaml", "config_version")?);
+    {
+        let mut settings = deployer.user_settings("frontend", "test")?;
+        assert!(!settings.is_modified()?);
+        assert_eq!(settings.boolean("fixture/missing")?, None);
+        assert_eq!(settings.integer("fixture/text")?, None);
+        assert_eq!(settings.double("fixture/text")?, None);
+        assert!(matches!(
+            settings.set_boolean("bad\0key", true),
+            Err(Error::CStringNul(_))
+        ));
+        assert!(matches!(
+            settings.set_integer("bad\0key", 1),
+            Err(Error::CStringNul(_))
+        ));
+        assert!(matches!(
+            settings.set_double("bad\0key", 0.5),
+            Err(Error::CStringNul(_))
+        ));
+        assert!(!settings.is_modified()?);
+        settings.set_boolean("fixture/enabled", false)?;
+        assert!(settings.is_modified()?);
+        settings.set_integer("fixture/number", -7)?;
+        settings.set_double("fixture/ratio", 0.25)?;
+        assert_eq!(settings.boolean("fixture/enabled")?, Some(true));
+        settings.save()?;
+        assert!(!settings.is_modified()?);
+        assert_eq!(settings.integer("fixture/number")?, Some(-42));
+        assert_eq!(settings.double("fixture/ratio")?, Some(0.625));
+    }
+    assert!(deployer.deploy_config_file("frontend.yaml", "config_version")?);
+    let settings = deployer.user_settings("frontend", "test")?;
+    assert!(!settings.is_modified()?);
+    assert_eq!(settings.boolean("fixture/enabled")?, Some(false));
+    assert_eq!(settings.integer("fixture/number")?, Some(-7));
+    assert_eq!(settings.double("fixture/ratio")?, Some(0.25));
+    Ok(())
+}
+
+#[test]
 fn customization_keys_and_removal_preserve_inherited_values()
 -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();

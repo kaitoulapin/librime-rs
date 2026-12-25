@@ -285,6 +285,51 @@ impl<'d> UserSettings<'d> {
         })
     }
 
+    /// Reads a deployed Boolean. Missing or incompatible values return `None`.
+    pub fn boolean(&self, key: &str) -> Result<Option<bool>> {
+        let key = CString::new(key)?;
+        let mut config = self.config()?;
+        let get = self
+            .runtime
+            .settings_rime_api()
+            .config_get_bool
+            .ok_or(Error::MissingApi("config_get_bool"))?;
+        let mut value = 0;
+        // SAFETY: the borrowed config, key and native Bool output live through the call.
+        let found = unsafe { get(&raw mut config.raw, key.as_ptr(), &mut value) };
+        Ok((found != 0).then_some(value != 0))
+    }
+
+    /// Reads a deployed signed 32-bit integer. Missing or incompatible values return `None`.
+    pub fn integer(&self, key: &str) -> Result<Option<i32>> {
+        let key = CString::new(key)?;
+        let mut config = self.config()?;
+        let get = self
+            .runtime
+            .settings_rime_api()
+            .config_get_int
+            .ok_or(Error::MissingApi("config_get_int"))?;
+        let mut value = 0;
+        // SAFETY: the borrowed config, key and integer output live through the call.
+        let found = unsafe { get(&raw mut config.raw, key.as_ptr(), &mut value) };
+        Ok((found != 0).then_some(value))
+    }
+
+    /// Reads a deployed double-precision number. Missing or incompatible values return `None`.
+    pub fn double(&self, key: &str) -> Result<Option<f64>> {
+        let key = CString::new(key)?;
+        let mut config = self.config()?;
+        let get = self
+            .runtime
+            .settings_rime_api()
+            .config_get_double
+            .ok_or(Error::MissingApi("config_get_double"))?;
+        let mut value = 0.0;
+        // SAFETY: the borrowed config, key and double output live through the call.
+        let found = unsafe { get(&raw mut config.raw, key.as_ptr(), &mut value) };
+        Ok((found != 0).then_some(value))
+    }
+
     /// Reads and copies a string from the deployed configuration.
     pub fn string(&self, key: &str) -> Result<Option<String>> {
         let key = CString::new(key)?;
@@ -320,6 +365,47 @@ impl<'d> UserSettings<'d> {
             }
         }
         Ok(keys)
+    }
+
+    /// Returns whether librime has staged changes since loading or saving.
+    /// Setting a key to its existing value can still mark it as modified.
+    pub fn is_modified(&self) -> Result<bool> {
+        let modified = slot!(self.api, settings_is_modified);
+        // SAFETY: the settings handle is live for this synchronous query.
+        Ok(unsafe { modified(self.raw.as_ptr()) } != 0)
+    }
+
+    /// Stages a Boolean patch. Call [Self::save] to persist it.
+    pub fn set_boolean(&mut self, key: &str, value: bool) -> Result<()> {
+        let key = CString::new(key)?;
+        let set = slot!(self.api, customize_bool);
+        // SAFETY: the live handle and terminated key outlive the call. Bool uses the int ABI.
+        if unsafe { set(self.raw.as_ptr(), key.as_ptr(), value.into()) } == 0 {
+            return Err(Error::SettingsOperation("stage a Boolean customization"));
+        }
+        Ok(())
+    }
+
+    /// Stages a signed 32-bit integer patch. Call [Self::save] to persist it.
+    pub fn set_integer(&mut self, key: &str, value: i32) -> Result<()> {
+        let key = CString::new(key)?;
+        let set = slot!(self.api, customize_int);
+        // SAFETY: the live handle and terminated key outlive the call.
+        if unsafe { set(self.raw.as_ptr(), key.as_ptr(), value) } == 0 {
+            return Err(Error::SettingsOperation("stage an integer customization"));
+        }
+        Ok(())
+    }
+
+    /// Stages a double-precision patch. Call [Self::save] to persist it.
+    pub fn set_double(&mut self, key: &str, value: f64) -> Result<()> {
+        let key = CString::new(key)?;
+        let set = slot!(self.api, customize_double);
+        // SAFETY: the live handle and terminated key outlive the call.
+        if unsafe { set(self.raw.as_ptr(), key.as_ptr(), value) } == 0 {
+            return Err(Error::SettingsOperation("stage a double customization"));
+        }
+        Ok(())
     }
 
     /// Stages a string patch. Call [Self::save] to persist it.
@@ -403,6 +489,7 @@ impl<'d> UserSettings<'d> {
     }
 
     /// Writes staged changes. Deploy the profile afterward to make them effective.
+    /// Saving without changes can fail. Use [Self::is_modified] to check first.
     pub fn save(&mut self) -> Result<()> {
         let save = slot!(self.api, save_settings);
         // librime stores build dependency timestamps as whole seconds. If
