@@ -282,8 +282,8 @@ impl<'a> RuntimeRef<'a> {
     }
 
     /// Moves the highlight to a zero-based index on the current page.
-    /// On a partial last page, librime may clamp an unused slot to the
-    /// last candidate. See [crate::Session::highlight_candidate_on_current_page].
+    /// See [crate::Session::highlight_candidate_on_current_page] for how
+    /// different SDK versions handle unused slots on the last page.
     #[inline]
     pub fn highlight_candidate_on_current_page(self, id: SessionId, index: usize) -> Result<bool> {
         let highlight = self

@@ -535,12 +535,12 @@ impl<'d> UserSettings<'d> {
     /// Writes staged changes. Deploy the profile afterward to make them effective.
     /// Saving without changes can fail. Use [Self::is_modified] to check first.
     ///
-    /// This reports the native save result. In librime 1.19.0-xbuild.2 a
-    /// failed file write can still report success and clear the modified flag.
-    /// Verify the saved file before discarding important changes.
+    /// The default SDK reports write failures and keeps changes pending for
+    /// retry. Older SDKs such as 1.19.0-xbuild.2 can report success and clear
+    /// the modified flag even when the file write fails.
     pub fn save(&mut self) -> Result<()> {
         let save = slot!(self.api, save_settings);
-        // librime stores build dependency timestamps as whole seconds. If
+        // Older SDKs store build dependency timestamps as whole seconds. If
         // successive writes land in the same tick it may reuse stale output.
         // Wait only on a same-second rewrite rather than backdating the file.
         if let Some(path) = &self.custom_path

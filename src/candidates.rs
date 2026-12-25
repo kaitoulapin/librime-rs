@@ -31,7 +31,7 @@ impl Session<'_> {
         let Ok(start) = c_int::try_from(index) else {
             return Ok(false);
         };
-        // Native Highlight clamps out-of-range indices to the last candidate.
+        // Older SDKs clamp out-of-range indices to the last candidate.
         // Probe the exact index and drop the menu borrow before changing it.
         if !NativeCandidates::start(self, start).is_some_and(|mut iter| iter.advance()) {
             return Ok(false);

@@ -114,8 +114,8 @@ impl<'engine> Session<'engine> {
     /// changes.
     ///
     /// Use scalar values for every entry in a switch's `states` list.
-    /// A map, nested list or null entry can cause librime to dereference a
-    /// null pointer before this method receives the label.
+    /// The bundled SDK treats non-scalar labels as missing. Older SDKs can
+    /// dereference a null pointer when a label is a map, list or null.
     pub fn state_label(&self, option: &str, enabled: bool) -> Result<Option<String>> {
         let option = CString::new(option)?;
         let get = self
@@ -283,8 +283,8 @@ impl<'engine> Session<'engine> {
     /// Moves the highlight using a zero-based index on the displayed page,
     /// without selecting or committing a candidate. Returns whether it moved.
     ///
-    /// On a partial last page, librime may clamp an unused slot to the last
-    /// candidate. For a pointer event, check the index against
+    /// The bundled SDK returns false for unused slots on the last page.
+    /// Older SDKs may move to the last candidate. Check the index against
     /// [crate::MenuInfo::num_candidates] from the displayed snapshot first.
     /// [Self::highlight_candidate] checks the exact full-list index.
     pub fn highlight_candidate_on_current_page(&self, index: usize) -> bool {

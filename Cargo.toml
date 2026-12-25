@@ -1,6 +1,6 @@
 [package]
 name = "rime-api-xbuild"
-version = "0.16.3"
+version = "0.17.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -14,7 +14,7 @@ categories = ["api-bindings"]
 name = "rime_api"
 
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.6" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.7" }
 thiserror = "2.0.24"
 serde = { version = "1.0.230", features = ["derive"], optional = true }
 
