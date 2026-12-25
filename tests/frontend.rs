@@ -663,6 +663,42 @@ fn headless_deployer_backs_up_a_seeded_dictionary() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn headless_deployer_builds_one_schema_then_all_shared_schemas()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _logs = native_logs::NativeLogCapture::start();
+    let root = TempRoot::create()?;
+    let shared = root.0.join("shared");
+    let user = root.0.join("user");
+    fs::create_dir(&shared)?;
+    fs::create_dir(&user)?;
+    let first = shared.join("frontend_test.schema.yaml");
+    fs::write(shared.join("default.yaml"), DEFAULT_CONFIG)?;
+    fs::write(&first, SCHEMA)?;
+    fs::write(shared.join("frontend_test.dict.yaml"), DICTIONARY)?;
+    fs::write(
+        shared.join("extra.schema.yaml"),
+        "schema:\n  schema_id: extra\n  name: Extra\n  version: '1.0'\n",
+    )?;
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared.to_str().unwrap())?
+        .set_user_data_dir(user.to_str().unwrap())?;
+    let mut deployer = Deployer::new(traits)?;
+    assert!(matches!(
+        deployer.deploy_schema("bad\0.schema.yaml"),
+        Err(Error::CStringNul(_))
+    ));
+    let missing = shared.join("missing.schema.yaml");
+    assert!(!deployer.deploy_schema(missing.to_str().unwrap())?);
+    assert!(deployer.deploy_schema(first.to_str().unwrap())?);
+    assert!(user.join("build/frontend_test.schema.yaml").is_file());
+    assert!(!user.join("build/extra.schema.yaml").exists());
+    assert!(deployer.prebuild_all_schemas()?);
+    assert!(user.join("build/extra.schema.yaml").is_file());
+    Ok(())
+}
+
+#[test]
 fn headless_deployer_builds_workspace_and_deploys_frontend_config()
 -> Result<(), Box<dyn std::error::Error>> {
     let _logs = native_logs::NativeLogCapture::start();
@@ -762,6 +798,10 @@ fn headless_deployer_waits_until_user_data_snapshot_exists()
     assert!(deployer.update_installation());
     assert_eq!(deployer.import_user_dictionary("seed", &input)?, 1);
     let snapshot = user.join("sync/api-sync-test/seed.userdb.txt");
+    assert_eq!(
+        deployer.user_sync_directory()?,
+        user.join("sync/api-sync-test")
+    );
     assert!(!snapshot.exists());
     assert!(deployer.sync_user_data()?);
     assert!(

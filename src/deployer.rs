@@ -73,6 +73,31 @@ impl Deployer {
         Ok(unsafe { deploy() } != 0)
     }
 
+    /// Synchronously builds all `*.schema.yaml` files in the shared data directory,
+    /// including schemes outside the enabled list. This can write compiled
+    /// schemes and dictionaries. A false result may leave some schemes built.
+    pub fn prebuild_all_schemas(&mut self) -> Result<bool> {
+        let prebuild = self.api.prebuild.ok_or(Error::MissingApi("prebuild"))?;
+        // SAFETY: the headless deployer is live and exclusively borrowed.
+        Ok(unsafe { prebuild() } != 0)
+    }
+
+    /// Synchronously deploys one scheme and prepares its dictionary if needed.
+    ///
+    /// Pass the UTF-8 path to a source `.schema.yaml` file in the configured
+    /// data directories. librime reads the scheme ID from that file and
+    /// resolves the resource by ID. Returns false if the native task fails,
+    /// including when the file is missing. An interior NUL returns an error.
+    pub fn deploy_schema(&mut self, schema_file: &str) -> Result<bool> {
+        let deploy = self
+            .api
+            .deploy_schema
+            .ok_or(Error::MissingApi("deploy_schema"))?;
+        let file = CString::new(schema_file)?;
+        // SAFETY: the exclusive deployer and terminated path live through the call.
+        Ok(unsafe { deploy(file.as_ptr()) } != 0)
+    }
+
     /// Synchronously deploys a configuration file by its resource name.
     ///
     /// The version key, often "config_version", is passed to librime to check
@@ -168,7 +193,12 @@ impl Deployer {
         self.api
     }
 
-    fn user_sync_directory(&self) -> Result<PathBuf> {
+    /// Returns the sync directory for this installation without creating it.
+    ///
+    /// Call [Self::update_installation] first to load the configured sync
+    /// directory and installation ID. An empty, truncated or non-UTF-8 path
+    /// returns an error.
+    pub fn user_sync_directory(&self) -> Result<PathBuf> {
         let get_dir = self
             .api
             .get_user_data_sync_dir
