@@ -177,6 +177,7 @@ impl Deployer {
     ///
     /// Deploy the workspace after saving. An empty list, unknown ID, or
     /// duplicate is rejected without writing the configuration.
+    /// The native save has the same limitations as [UserSettings::save].
     pub fn save_switcher_schemas(&mut self, ids: &[String]) -> Result<()> {
         if ids.is_empty() {
             return Err(Error::InvalidSchemaSelection(
@@ -533,6 +534,10 @@ impl<'d> UserSettings<'d> {
 
     /// Writes staged changes. Deploy the profile afterward to make them effective.
     /// Saving without changes can fail. Use [Self::is_modified] to check first.
+    ///
+    /// This reports the native save result. In librime 1.19.0-xbuild.2 a
+    /// failed file write can still report success and clear the modified flag.
+    /// Verify the saved file before discarding important changes.
     pub fn save(&mut self) -> Result<()> {
         let save = slot!(self.api, save_settings);
         // librime stores build dependency timestamps as whole seconds. If

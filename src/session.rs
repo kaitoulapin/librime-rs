@@ -282,6 +282,11 @@ impl<'engine> Session<'engine> {
 
     /// Moves the highlight using a zero-based index on the displayed page,
     /// without selecting or committing a candidate. Returns whether it moved.
+    ///
+    /// On a partial last page, librime may clamp an unused slot to the last
+    /// candidate. For a pointer event, check the index against
+    /// [crate::MenuInfo::num_candidates] from the displayed snapshot first.
+    /// [Self::highlight_candidate] checks the exact full-list index.
     pub fn highlight_candidate_on_current_page(&self, index: usize) -> bool {
         self.engine
             .runtime_ref()
