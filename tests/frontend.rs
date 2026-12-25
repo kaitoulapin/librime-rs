@@ -294,6 +294,19 @@ fn reads_deployed_configuration_and_session_properties() -> Result<(), Box<dyn s
     let _logs = native_logs::NativeLogCapture::start();
     let (_root, engine) = deployed_fixture()?;
     let config = engine.open_config("default")?.expect("deployed default");
+    let installation = engine.open_user_config("installation")?.unwrap();
+    assert!(!installation.string("installation_id")?.unwrap().is_empty());
+    for bad_id in ["", ".", "..", "../default", r"..\default", "C:default"] {
+        assert!(matches!(
+            engine.open_user_config(bad_id),
+            Err(Error::InvalidUserConfigId)
+        ));
+    }
+    assert!(matches!(
+        engine.open_user_config("bad\0id"),
+        Err(Error::CStringNul(_))
+    ));
+    drop(installation);
     assert_eq!(config.integer("menu/page_size")?, Some(3));
     assert_eq!(config.boolean("fixture/enabled")?, Some(true));
     assert_eq!(config.integer("fixture/number")?, Some(-42));

@@ -52,6 +52,10 @@ pub enum Error {
     InvalidConfigUtf8(#[source] std::str::Utf8Error),
     #[error("librime returned a configuration entry without a path")]
     InvalidConfigEntryPath,
+    #[error(
+        "a Rime user configuration ID must be a nonempty file stem without directory components"
+    )]
+    InvalidUserConfigId,
     #[error("librime returned an invalid UTF-8 session property: {0}")]
     InvalidPropertyUtf8(#[source] std::string::FromUtf8Error),
     #[error("Rime session property exceeds the 16 MiB read limit")]

@@ -11,6 +11,12 @@ use crate::errors::{Error, Result};
 use crate::ffi::native_cstr;
 use crate::{Engine, RuntimeRef};
 
+enum ConfigKind {
+    Deployed,
+    Schema,
+    User,
+}
+
 impl<'a> RuntimeRef<'a> {
     /// Opens a deployed configuration by ID, e.g. "weasel" or "default".
     /// Returns None when librime cannot open it.
@@ -25,24 +31,32 @@ impl<'a> RuntimeRef<'a> {
 
     /// Opens a deployed config with a NUL-terminated ID.
     pub fn open_config_cstr(self, id: &CStr) -> Result<Option<Config<'a>>> {
-        self.open(id, false)
+        self.open(id, ConfigKind::Deployed)
     }
 
     /// Opens a deployed schema with a NUL-terminated ID.
     pub fn open_schema_cstr(self, id: &CStr) -> Result<Option<Config<'a>>> {
-        self.open(id, true)
+        self.open(id, ConfigKind::Schema)
     }
 
-    fn open(self, id: &CStr, schema: bool) -> Result<Option<Config<'a>>> {
-        let open = if schema {
-            self.api()
-                .schema_open
-                .ok_or(Error::MissingApi("schema_open"))?
-        } else {
-            self.api()
-                .config_open
-                .ok_or(Error::MissingApi("config_open"))?
+    /// Opens a read-only view of a user configuration such as `user` or
+    /// `installation`. Pass a file stem without directory components.
+    /// Returns `None` if librime cannot open a handle. A missing file can
+    /// still yield an empty handle. Changes made by librime may be visible.
+    pub fn open_user_config(self, id: &str) -> Result<Option<Config<'a>>> {
+        if matches!(id, "" | "." | "..") || id.contains(['/', '\\', ':']) {
+            return Err(Error::InvalidUserConfigId);
+        }
+        self.open(&CString::new(id)?, ConfigKind::User)
+    }
+
+    fn open(self, id: &CStr, kind: ConfigKind) -> Result<Option<Config<'a>>> {
+        let (slot, name) = match kind {
+            ConfigKind::Deployed => (self.api().config_open, "config_open"),
+            ConfigKind::Schema => (self.api().schema_open, "schema_open"),
+            ConfigKind::User => (self.api().user_config_open, "user_config_open"),
         };
+        let open = slot.ok_or(Error::MissingApi(name))?;
         let close = self
             .api()
             .config_close
@@ -112,6 +126,12 @@ impl<'a> RuntimeRef<'a> {
 }
 
 impl Engine {
+    /// Opens a user-directory configuration by file stem. See
+    /// [RuntimeRef::open_user_config] for missing-file and sharing behavior.
+    pub fn open_user_config(&self, id: &str) -> Result<Option<Config<'_>>> {
+        self.runtime_ref().open_user_config(id)
+    }
+
     /// Opens a read-only deployed configuration file.
     pub fn open_config(&self, id: &str) -> Result<Option<Config<'_>>> {
         self.runtime_ref().open_config(id)
@@ -431,6 +451,10 @@ mod tests {
         // SAFETY: the fake table and all called functions live throughout the
         // test and the fake config has no external runtime storage.
         let runtime = unsafe { RuntimeRef::from_api(&api) };
+        assert!(matches!(
+            runtime.open_user_config("user"),
+            Err(Error::MissingApi("user_config_open"))
+        ));
         let config = runtime.open_config("fixture").unwrap().unwrap();
         assert!(matches!(
             config.double("number"),
