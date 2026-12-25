@@ -16,7 +16,7 @@ use crate::Deployer;
 use crate::config::ConfigIterator;
 use crate::engine::Schema;
 use crate::errors::{Error, Result};
-use crate::levers::levers_prefix;
+use crate::levers::{covers, levers_prefix};
 
 type Destroy = unsafe extern "C" fn(*mut RimeCustomSettings);
 
@@ -75,9 +75,17 @@ pub struct UserSettings<'d> {
 // Read one slot, not a reference to the entire versioned ABI table.
 macro_rules! slot {
     ($api:expr, $slot:ident) => {{
-        // SAFETY: The caller checks the prefix containing every slot
-        // it reads. The initialized Deployer outlives each call.
-        unsafe { addr_of!((*$api).$slot).read() }
+        let api: *const RimeLeversApi = $api;
+        // SAFETY: levers_prefix validated the header and the deployer is live.
+        let bytes = unsafe { addr_of!((*api).data_size).read() };
+        // All slots are nullable C function pointers. Check the whole slot
+        // before projecting its address, even on an older, shorter table.
+        let end = offset_of!(RimeLeversApi, $slot) + size_of::<unsafe extern "C" fn()>();
+        if !covers(bytes, end) {
+            return Err(Error::IncompatibleLeversApi);
+        }
+        // SAFETY: the advertised table includes this function pointer.
+        unsafe { addr_of!((*api).$slot).read() }
             .ok_or(Error::MissingApi(concat!("levers.", stringify!($slot))))?
     }};
 }
@@ -129,14 +137,10 @@ impl Deployer {
     /// This does not change settings. All returned strings are owned and remain
     /// valid after the deployer is dropped.
     pub fn switcher_details(&mut self) -> Result<SwitcherDetails> {
-        let api = levers_prefix(
-            self.settings_rime_api(),
-            offset_of!(RimeLeversApi, set_hotkeys),
-        )?;
-        let author = slot!(api, get_schema_author);
-        let description = slot!(api, get_schema_description);
-        let hotkeys = slot!(api, get_hotkeys);
         let settings = UserSettings::load(self, "default", None)?;
+        let author = slot!(settings.api, get_schema_author);
+        let description = slot!(settings.api, get_schema_description);
+        let hotkeys = slot!(settings.api, get_hotkeys);
         let available = settings.read_schema_list(true, |entry| {
             let schema = copy_schema(entry)?;
             let info = entry.reserved.cast();
@@ -242,10 +246,7 @@ impl<'d> UserSettings<'d> {
             .is_some_and(|result| {
                 result.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             });
-        let api = levers_prefix(
-            runtime.settings_rime_api(),
-            offset_of!(RimeLeversApi, get_hotkeys),
-        )?;
+        let api = levers_prefix(runtime.settings_rime_api(), size_of::<std::ffi::c_int>())?;
         let destroy = slot!(api, custom_settings_destroy);
         let load = slot!(api, load_settings);
         let raw = if let Some(generator) = generator {
@@ -516,6 +517,8 @@ impl<'d> UserSettings<'d> {
 
     /// Removes a literal patch entry when saved, restoring the inherited value.
     /// This does not set the effective configuration node to YAML null.
+    /// Returns [Error::IncompatibleLeversApi] if the native table predates
+    /// `customize_item`. Earlier settings operations remain available.
     pub fn remove_customization(&mut self, key: &str) -> Result<()> {
         let key = CString::new(key)?;
         let customize = slot!(self.api, customize_item);
@@ -627,4 +630,34 @@ unsafe fn copy_text(ptr: *const c_char) -> Result<Option<String>> {
         .to_str()
         .map(|text| Some(text.to_owned()))
         .map_err(Error::InvalidSettingsUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_require_the_entire_requested_slot() {
+        fn check_removal(api: &RimeLeversApi) -> Result<()> {
+            let _ = slot!(api, customize_item);
+            Ok(())
+        }
+
+        let mut api = RimeLeversApi::default();
+        let header = size_of_val(&api.data_size);
+        let start = offset_of!(RimeLeversApi, customize_item);
+        let end = start + size_of_val(&api.customize_item);
+        for size in [start, end - 1] {
+            api.data_size = (size - header) as i32;
+            assert!(matches!(
+                check_removal(&api),
+                Err(Error::IncompatibleLeversApi)
+            ));
+        }
+        api.data_size = (end - header) as i32;
+        assert!(matches!(
+            check_removal(&api),
+            Err(Error::MissingApi("levers.customize_item"))
+        ));
+    }
 }

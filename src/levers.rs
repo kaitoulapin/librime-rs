@@ -207,7 +207,7 @@ pub(crate) fn levers_prefix(rime: &RimeApi, end: usize) -> Result<*const RimeLev
     Ok(api.cast_const())
 }
 
-fn covers(data_size: c_int, end: usize) -> bool {
+pub(crate) fn covers(data_size: c_int, end: usize) -> bool {
     // librime's data_size excludes the size field itself.
     usize::try_from(data_size).is_ok_and(|bytes| bytes + size_of::<c_int>() >= end)
 }
