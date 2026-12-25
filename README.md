@@ -27,6 +27,8 @@ inspect the full list. Type `:help` for all commands.
 For a candidate panel, read the [current page] with `context.menu()`.
 Use [range reads] instead when the UI needs to scroll or prefetch across pages.
 See the [Rust API reference] for a session example and method contracts.
+The [API coverage guide](docs/api-coverage.md) maps native functions to Rust
+methods and lists the remaining gaps.
 
 ## Test
 
