@@ -237,6 +237,11 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
     assert!(access.find_session(next)?);
     access.select_schema_cstr(next, c"frontend_test")?;
     assert_eq!(
+        access.current_schema_id(next)?.as_deref(),
+        Some("frontend_test")
+    );
+    assert_eq!(access.current_schema_id(id)?, None);
+    assert_eq!(
         access.process_key(
             next,
             rime_api::KeyEvent {
@@ -270,6 +275,7 @@ fn prepared_runtime_can_restart_and_capture_option_labels() -> Result<(), Box<dy
     assert_eq!(commit.text_view().unwrap().as_c_str(), text.as_c_str());
     assert!(access.take_commit(next)?.is_none());
     assert!(access.destroy_session(next)?);
+    assert_eq!(access.current_schema_id(next)?, None);
     assert!(!access.find_session(next)?);
     // Native snapshots own their allocations even after the session closes.
     assert_eq!(candidate.text.unwrap().as_c_str(), text.as_c_str());
@@ -395,6 +401,7 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     let session = engine.create_session()?;
     assert!(session.is_valid());
     session.select_schema(&schemas[0].id)?;
+    let active_id = session.current_schema_id()?;
     let second = engine.create_session()?;
     second.select_schema(&schemas[0].id)?;
     assert!(!session.option("ascii_mode")?);
@@ -442,6 +449,7 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     second.close()?;
     session.close()?;
     drop(engine);
+    assert_eq!(active_id, schemas[0].id);
     assert_eq!(
         schemas,
         [Schema {

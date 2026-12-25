@@ -90,25 +90,11 @@ impl<'a> RuntimeRef<'a> {
     /// (including an expired session) return None, as in the native API.
     pub fn property(self, id: SessionId, name: &str) -> Result<Option<String>> {
         let name = CString::new(name)?;
-        let mut buffer = vec![0; 256];
-        // Native get_property uses strncpy and does not report the length.
-        // Retry only when no terminator fits; bound allocation explicitly.
-        const MAX_SIZE: usize = 16 * 1024 * 1024;
-        loop {
-            if !self.property_into(id, &name, &mut buffer)? {
-                return Ok(None);
-            }
-            if let Some(end) = buffer.iter().position(|&byte| byte == 0) {
-                buffer.truncate(end);
-                return String::from_utf8(buffer)
-                    .map(Some)
-                    .map_err(Error::InvalidPropertyUtf8);
-            }
-            if buffer.len() == MAX_SIZE {
-                return Err(Error::PropertyTooLong);
-            }
-            buffer.resize((buffer.len() * 2).min(MAX_SIZE), 0);
-        }
+        crate::ffi::read_native_string(
+            |buffer| self.property_into(id, &name, buffer),
+            Error::PropertyTooLong,
+            Error::InvalidPropertyUtf8,
+        )
     }
 
     /// Sets a session property. The native setter is void; an expired session

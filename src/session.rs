@@ -125,6 +125,19 @@ impl<'engine> Session<'engine> {
         })
     }
 
+    /// Copies the active schema ID without fetching a full [crate::Status].
+    /// The returned ID remains valid after a schema change or session close.
+    ///
+    /// Returns an error if the session or schema is unavailable, the native
+    /// function is missing, the ID is invalid UTF-8, or the ID including its
+    /// terminator exceeds 16 MiB.
+    pub fn current_schema_id(&self) -> Result<String> {
+        self.engine
+            .runtime_ref()
+            .current_schema_id(self.session_id)?
+            .ok_or(Error::GetCurrentSchema)
+    }
+
     pub fn select_schema(&self, id: &str) -> Result<()> {
         self.engine
             .runtime_ref()

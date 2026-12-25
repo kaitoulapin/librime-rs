@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
+use crate::errors::{Error, Result};
+
 macro_rules! rime_api_call {
     ($api:expr, $f:ident $(, $arg:expr)* $(,)?) => {
         $api.$f.expect(concat!("validated librime API: ", stringify!($f)))($($arg),*)
@@ -9,6 +11,31 @@ macro_rules! rime_api_call {
 }
 
 pub(crate) use rime_api_call;
+
+// librime's strncpy-style getters report presence even when the terminator
+// didn't fit. Decode only after a complete read so a split UTF-8 sequence
+// at the buffer boundary never looks like invalid input.
+pub(crate) fn read_native_string(
+    mut read: impl FnMut(&mut [u8]) -> Result<bool>,
+    too_long: Error,
+    invalid_utf8: impl FnOnce(std::string::FromUtf8Error) -> Error,
+) -> Result<Option<String>> {
+    const MAX_SIZE: usize = 16 * 1024 * 1024;
+    let mut buffer = vec![0; 256];
+    loop {
+        if !read(&mut buffer)? {
+            return Ok(None);
+        }
+        if let Some(end) = buffer.iter().position(|&byte| byte == 0) {
+            buffer.truncate(end);
+            return String::from_utf8(buffer).map(Some).map_err(invalid_utf8);
+        }
+        if buffer.len() == MAX_SIZE {
+            return Err(too_long);
+        }
+        buffer.resize((buffer.len() * 2).min(MAX_SIZE), 0);
+    }
+}
 
 // SAFETY: ptr must be null or point to a NUL-terminated string readable and
 // immutable for the borrow of owner.
@@ -31,6 +58,19 @@ pub(crate) unsafe fn native_text(owner: &impl Sized, ptr: *const c_char) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unterminated_native_string_stops_at_the_read_limit() {
+        let result = read_native_string(
+            |buffer| {
+                buffer.fill(b'a');
+                Ok(true)
+            },
+            Error::SchemaIdTooLong,
+            |error| Error::InvalidSchemaId(error.utf8_error()),
+        );
+        assert!(matches!(result, Err(Error::SchemaIdTooLong)));
+    }
 
     #[test]
     fn native_text_handles_null_and_invalid_utf8() {

@@ -86,6 +86,10 @@ pub enum Error {
     StartMaintenance,
     #[error("failed to select the Rime schema")]
     SelectSchema,
+    #[error("failed to read the current Rime schema ID")]
+    GetCurrentSchema,
+    #[error("the current Rime schema ID and terminator exceed the 16 MiB read limit")]
+    SchemaIdTooLong,
     #[error("librime returned an invalid schema list")]
     InvalidSchemaList,
     #[error("librime returned a schema ID that is not valid UTF-8: {0}")]

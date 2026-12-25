@@ -191,6 +191,28 @@ impl<'a> RuntimeRef<'a> {
         Ok(unsafe { destroy(id) } != 0)
     }
 
+    /// Copies the active schema ID without fetching a full status snapshot.
+    /// Returns `None` if librime cannot find the session or its schema.
+    ///
+    /// Returns an error if the native function is unavailable, the ID is
+    /// invalid UTF-8, or the ID including its terminator exceeds 16 MiB.
+    pub fn current_schema_id(self, id: SessionId) -> Result<Option<String>> {
+        let get = self
+            .api()
+            .get_current_schema
+            .ok_or(Error::MissingApi("get_current_schema"))?;
+        let native_id = self.native_id(id);
+        crate::ffi::read_native_string(
+            |buffer| {
+                // SAFETY: librime validates the resolved ID and writes at most
+                // buffer.len() bytes into the exclusively borrowed slice.
+                Ok(unsafe { get(native_id, buffer.as_mut_ptr().cast(), buffer.len()) } != 0)
+            },
+            Error::SchemaIdTooLong,
+            |error| Error::InvalidSchemaId(error.utf8_error()),
+        )
+    }
+
     /// Selects a deployed schema using its NUL-terminated ID.
     #[inline]
     pub fn select_schema_cstr(self, id: SessionId, schema: &CStr) -> Result<()> {
@@ -329,6 +351,49 @@ impl<'a> RuntimeRef<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_schema_reads_complete_utf8_without_status() {
+        unsafe extern "C" fn get(id: SessionId, out: *mut std::ffi::c_char, size: usize) -> i32 {
+            // The first read ends inside the three-byte character.
+            let long = format!("{}中\0", "a".repeat(255));
+            let bytes = match id {
+                1 => long.as_bytes(),
+                2 => b"\xff\0",
+                _ => return 0,
+            };
+            // SAFETY: the caller supplies size writable bytes separate from
+            // these test strings. Copy at most the available source bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), size.min(bytes.len()))
+            };
+            1
+        }
+
+        let api = RimeApi {
+            get_current_schema: Some(get),
+            ..RimeApi::default()
+        };
+        // SAFETY: the fake getter uses only its arguments and the table outlives access.
+        let access = unsafe { RuntimeRef::from_api(&api) };
+        assert_eq!(
+            access.current_schema_id(1).unwrap(),
+            Some(format!("{}中", "a".repeat(255)))
+        );
+        assert!(matches!(
+            access.current_schema_id(2),
+            Err(Error::InvalidSchemaId(_))
+        ));
+        assert_eq!(access.current_schema_id(0).unwrap(), None);
+
+        let missing = RimeApi::default();
+        // SAFETY: the table lives through the query and no missing function is called.
+        let access = unsafe { RuntimeRef::from_api(&missing) };
+        assert!(matches!(
+            access.current_schema_id(1),
+            Err(Error::MissingApi("get_current_schema"))
+        ));
+    }
 
     #[test]
     fn foreign_runtime_rejects_null_truncated_and_missing_frontend_slots() {
