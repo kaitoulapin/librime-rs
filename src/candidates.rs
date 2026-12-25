@@ -17,6 +17,30 @@ pub struct OwnedCandidate {
 }
 
 impl Session<'_> {
+    /// Moves the highlight to a zero-based index in the full candidate list
+    /// without selecting or committing. Returns false if the index is absent,
+    /// outside the signed iterator range or already highlighted.
+    ///
+    /// Returns an error if the optional native highlight function is missing.
+    pub fn highlight_candidate(&self, index: usize) -> Result<bool> {
+        let highlight = self
+            .engine()
+            .api()
+            .highlight_candidate
+            .ok_or(Error::MissingApi("highlight_candidate"))?;
+        let Ok(start) = c_int::try_from(index) else {
+            return Ok(false);
+        };
+        // Native Highlight clamps out-of-range indices to the last candidate.
+        // Probe the exact index and drop the menu borrow before changing it.
+        if !NativeCandidates::start(self, start).is_some_and(|mut iter| iter.advance()) {
+            return Ok(false);
+        }
+        // SAFETY: the engine is live, the candidate exists and the iterator
+        // has released its native storage before any menu mutation.
+        Ok(unsafe { highlight(self.native_id(), index) } != 0)
+    }
+
     /// Copies up to `limit` candidates starting at the zero-based index `start`
     /// in the full candidate list, independently of the visible page.
     ///
@@ -79,17 +103,20 @@ impl<'s, 'engine> NativeCandidates<'s, 'engine> {
         (started != 0).then(|| Self { session, raw })
     }
 
-    fn next_owned(&mut self) -> Result<Option<OwnedCandidate>> {
+    fn advance(&mut self) -> bool {
         // SAFETY: initialization succeeded. No session mutation or user
         // callback can run between iterator steps; the range bounds the index.
-        if unsafe {
+        unsafe {
             rime_api_call!(
                 self.session.engine().api(),
                 candidate_list_next,
                 &mut self.raw
-            )
-        } == 0
-        {
+            ) != 0
+        }
+    }
+
+    fn next_owned(&mut self) -> Result<Option<OwnedCandidate>> {
+        if !self.advance() {
             return Ok(None);
         }
         // SAFETY: a successful step owns these C strings until the next

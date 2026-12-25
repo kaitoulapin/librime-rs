@@ -415,6 +415,11 @@ fn deployed_frontend_controls_work_through_the_safe_api() -> Result<(), Box<dyn 
     assert!(session.is_valid());
     session.select_schema(&schemas[0].id)?;
     let active_id = session.current_schema_id()?;
+    assert_eq!(
+        session.state_label("ascii_mode", true)?.as_deref(),
+        Some("ASCII")
+    );
+    assert_eq!(session.state_label("missing", false)?, None);
     let second = engine.create_session()?;
     second.select_schema(&schemas[0].id)?;
     assert!(!session.option("ascii_mode")?);
@@ -549,6 +554,25 @@ fn candidate_ranges_are_independent_of_menu_and_session() -> Result<(), Box<dyn 
     drop(engine);
     assert_eq!(tail, all[6..8]);
     assert!(!tail[0].text.is_empty());
+    Ok(())
+}
+
+#[test]
+fn global_highlight_only_moves_to_an_existing_candidate() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _logs = native_logs::NativeLogCapture::start();
+    let (_root, engine) = deployed_fixture()?;
+    let session = engine.create_session()?;
+    session.select_schema("frontend_test")?;
+    assert!(!session.highlight_candidate(0)?);
+    session.simulate_key_sequence("a")?;
+    assert!(session.highlight_candidate(4)?);
+    assert!(!session.highlight_candidate(4)?);
+    assert!(!session.highlight_candidate(8)?);
+    assert!(!session.highlight_candidate(usize::MAX)?);
+    let info = session.context().unwrap().menu_info();
+    assert_eq!((info.page_no, info.highlighted), (1, 1));
+    assert!(session.take_commit().is_none());
     Ok(())
 }
 
