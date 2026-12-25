@@ -18,9 +18,11 @@ menu:
 fixture:
   enabled: true
   number: -42
+  ratio: 0.625
   text: "文字☃"
   empty: ""
   empty_map: {}
+  empty_list: []
   nested:
     alpha: true
     beta: false
@@ -289,6 +291,14 @@ fn reads_deployed_configuration_and_session_properties() -> Result<(), Box<dyn s
     assert_eq!(config.integer("menu/page_size")?, Some(3));
     assert_eq!(config.boolean("fixture/enabled")?, Some(true));
     assert_eq!(config.integer("fixture/number")?, Some(-42));
+    assert_eq!(config.double("fixture/ratio")?, Some(0.625));
+    assert_eq!(config.double_cstr(c"fixture/ratio")?, Some(0.625));
+    assert_eq!(config.double("fixture/text")?, None);
+    assert_eq!(config.double("fixture/missing")?, None);
+    assert!(matches!(
+        config.double("bad\0key"),
+        Err(Error::CStringNul(_))
+    ));
     assert_eq!(config.string("fixture/text")?.as_deref(), Some("文字☃"));
     assert_eq!(config.string("fixture/empty")?.as_deref(), Some(""));
     assert_eq!(config.string("fixture/missing")?, None);
@@ -309,6 +319,18 @@ fn reads_deployed_configuration_and_session_properties() -> Result<(), Box<dyn s
             (Some("beta"), "fixture/nested/beta")
         ]
     );
+    assert!(config.is_list("fixture/items")?);
+    assert!(config.is_list_cstr(c"fixture/empty_list")?);
+    assert!(!config.is_list("fixture/empty_map")?);
+    assert!(!config.is_list("fixture/missing")?);
+    assert_eq!(config.list_size("fixture/items")?, Some(2));
+    assert_eq!(config.list_size("fixture/empty_list")?, Some(0));
+    assert_eq!(config.list_size("fixture/empty_map")?, None);
+    assert_eq!(config.list_size("fixture/missing")?, None);
+    assert!(matches!(
+        config.list_size("bad\0key"),
+        Err(Error::CStringNul(_))
+    ));
     let entries = config.list_entries("fixture/items")?.unwrap();
     assert_eq!(
         entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),

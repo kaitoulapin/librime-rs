@@ -200,6 +200,23 @@ impl Config<'_> {
         Ok((unsafe { get(self.raw(), key.as_ptr(), &mut value) } != 0).then_some(value))
     }
 
+    /// Reads a double-precision number, returning None for missing or incompatible values.
+    pub fn double(&self, key: &str) -> Result<Option<f64>> {
+        self.double_cstr(&CString::new(key)?)
+    }
+
+    /// Reads a double-precision number from a NUL-terminated configuration path.
+    pub fn double_cstr(&self, key: &CStr) -> Result<Option<f64>> {
+        let get = self
+            .runtime
+            .api()
+            .config_get_double
+            .ok_or(Error::MissingApi("config_get_double"))?;
+        let mut value = 0.0;
+        // SAFETY: the open config, key and writable double live through the call.
+        Ok((unsafe { get(self.raw(), key.as_ptr(), &mut value) } != 0).then_some(value))
+    }
+
     /// Copies an entire scalar string. Missing or incompatible nodes return
     /// None; invalid UTF-8 is reported, not silently truncated or replaced.
     pub fn string(&self, key: &str) -> Result<Option<String>> {
@@ -262,6 +279,31 @@ impl Config<'_> {
     /// Tests a map path without allocating the entry list.
     pub fn is_map_cstr(&self, key: &CStr) -> Result<bool> {
         Ok(self.iterator(key, false)?.is_some())
+    }
+
+    /// Tests whether the node is a list, including an empty list.
+    pub fn is_list(&self, key: &str) -> Result<bool> {
+        self.is_list_cstr(&CString::new(key)?)
+    }
+
+    /// Tests a list path without copying the entries.
+    pub fn is_list_cstr(&self, key: &CStr) -> Result<bool> {
+        Ok(self.iterator(key, true)?.is_some())
+    }
+
+    /// Counts list entries without copying them. An empty list returns
+    /// `Some(0)`. Missing paths and other node types return `None`.
+    pub fn list_size(&self, key: &str) -> Result<Option<usize>> {
+        let key = CString::new(key)?;
+        let size = self
+            .runtime
+            .api()
+            .config_list_size
+            .ok_or(Error::MissingApi("config_list_size"))?;
+        // SAFETY: the open config and terminated key live through the call.
+        let len = unsafe { size(self.raw(), key.as_ptr()) };
+        // Native zero also covers missing paths and non-list nodes.
+        Ok((len != 0 || self.is_list_cstr(&key)?).then_some(len))
     }
 
     /// Copies map or list entries from a NUL-terminated path.
@@ -404,6 +446,18 @@ mod tests {
         // test and the fake config has no external runtime storage.
         let runtime = unsafe { RuntimeRef::from_api(&api) };
         let config = runtime.open_config("fixture").unwrap().unwrap();
+        assert!(matches!(
+            config.double("number"),
+            Err(Error::MissingApi("config_get_double"))
+        ));
+        assert!(matches!(
+            config.list_size("items"),
+            Err(Error::MissingApi("config_list_size"))
+        ));
+        assert!(matches!(
+            config.is_list("items"),
+            Err(Error::MissingApi("config_begin_list"))
+        ));
         // The fake iterator reports an entry with its required path missing.
         assert!(matches!(
             config.map_entries("map"),
