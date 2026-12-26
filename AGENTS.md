@@ -6,6 +6,9 @@ configure those details to use a safe wrapper.
 
 ## API and FFI
 
+- Prioritize the maintained librime fork and its requirements. Upstream
+  compatibility is best effort, not a primary design goal; document intentional
+  divergences and any fork-only API/ABI requirements.
 - Design for Rust callers rather than mirroring every C entry point. Before
   wrapping one, check ownership, invalidation, and the native return contract.
   Keep existing public behavior unless changing it is intentional and documented.

@@ -4,6 +4,22 @@
 //! outlive it; they release their handles when dropped. Do not use the raw
 //! sys bindings to initialize or finalize librime alongside this engine.
 //!
+//! # Default SDK and upstream compatibility
+//!
+//! Native SDK provisioning is handled by `librime-sys-xbuild`, which defaults
+//! to the [maintainer's librime fork](https://github.com/kaitoulapin/librime).
+//! The fork includes patches not submitted to upstream, so engine behavior may
+//! differ from official librime. This crate prioritizes the fork's requirements;
+//! upstream compatibility is not a primary goal or a guarantee.
+//!
+//! To use an official upstream shared SDK, unset `LIBRIME_SYS_SOURCE_REF` and
+//! `LIBRIME_VERSION`, set `LIBRIME_SYS_LINK=shared`, and point
+//! `LIBRIME_SYS_SDK_DIR` to its installation prefix before running Cargo.
+//! No direct sys crate dependency is needed. The SDK must provide the API and
+//! ABI that this crate requires. See the
+//! [SDK selection guide](https://github.com/rime-rs/librime-sys#use-an-official-upstream-sdk)
+//! for details and alternatives.
+//!
 //! # Read the current candidate page
 //!
 //! This example assumes the supplied data already contains a deployed
